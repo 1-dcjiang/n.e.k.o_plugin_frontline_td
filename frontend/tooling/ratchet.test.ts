@@ -10,7 +10,14 @@ beforeEach(() => {
   root = mkdtempSync(path.join(tmpdir(), 'ratchet-'));
   mkdirSync(path.join(root, 'src'), { recursive: true });
   mkdirSync(path.join(root, 'tooling'), { recursive: true });
-  writeBaseline({ asAny: 0, tsIgnore: 0, tsExpectError: 0, eslintDisable: 0, longFiles: 0 });
+  writeBaseline({
+    asAny: 0,
+    tsIgnore: 0,
+    tsExpectError: 0,
+    eslintDisable: 0,
+    longFiles: 0,
+    viMockReact: 0,
+  });
 });
 
 afterEach(() => {
@@ -24,6 +31,9 @@ function writeBaseline(metrics: Record<string, number>) {
 const AS_ANY = 'as' + ' any';
 const TS_IGNORE = '@ts-' + 'ignore';
 const ESLINT_DISABLE_LINE = 'eslint-' + 'disable-line';
+const VI_MOCK_REACT_SINGLE = 'vi.mock(' + "'react')";
+const VI_MOCK_REACT_DOUBLE = 'vi.mock(' + '"react", () => ({}))';
+const VI_MOCK_I18N = 'vi.mock(' + "'react-i18next')";
 
 describe('measure', () => {
   it('counts each metric and skips fixtures', () => {
@@ -37,6 +47,16 @@ describe('measure', () => {
     expect(metrics.asAny).toBe(1);
     expect(metrics.eslintDisable).toBe(1);
     expect(metrics.tsIgnore).toBe(0);
+    expect(metrics.viMockReact).toBe(0);
+  });
+
+  it('detects react module mocks with single or double quotes without matching other modules', () => {
+    writeFileSync(
+      path.join(root, 'src', 'a.test.ts'),
+      `${VI_MOCK_REACT_SINGLE};\n${VI_MOCK_REACT_DOUBLE};\n${VI_MOCK_I18N};\n`,
+    );
+    const metrics = measure(root);
+    expect(metrics.viMockReact).toBe(2);
   });
 
   const lines = (n: number): string => new Array(n).fill('// x').join('\n');
@@ -96,7 +116,14 @@ describe('run', () => {
   });
 
   it('fails when a metric improved but baseline was not updated', () => {
-    writeBaseline({ asAny: 1, tsIgnore: 0, tsExpectError: 0, eslintDisable: 0, longFiles: 0 });
+    writeBaseline({
+      asAny: 1,
+      tsIgnore: 0,
+      tsExpectError: 0,
+      eslintDisable: 0,
+      longFiles: 0,
+      viMockReact: 0,
+    });
     const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     expect(run([], root)).toBe(1);
     expect(err.mock.calls.flat().join('\n')).toMatch('ratchet:update');

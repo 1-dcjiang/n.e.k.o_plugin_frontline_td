@@ -11,6 +11,11 @@ export default defineConfig({
     sourcemap: false,
   },
   test: {
+    // Why Not jsdom/happy-dom: unit and scenario tests run in pure Node.
+    // Stateful subscriptions/controllers live in pure `.ts` helpers for direct
+    // testing, static markup uses `renderToStaticMarkup`, real DOM/WebGL is
+    // covered by Playwright `e2e/`, and `vi.mock('react')` hook doubles are
+    // forbidden by `ratchet`.
     environment: 'node',
     // Two tiers: `unit` (fast, everything) and `scenario` (full-match /
     // property tests named *.scenario.test.ts, may run whole matches).

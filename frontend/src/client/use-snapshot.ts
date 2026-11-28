@@ -87,6 +87,24 @@ export function subscribeSnapshotClock(
 
 type SnapshotCache<T> = { hasValue: false } | { hasValue: true; value: T };
 
+// Creates a cached snapshot reader that preserves the prior slice reference
+// across calls whenever isEqual(prev, next) holds.
+export function createSnapshotReader<T>(
+  client: SimClient,
+  selector: (pair: SnapshotPair) => T,
+  isEqual: (a: T, b: T) => boolean = Object.is,
+): () => T {
+  let cache: SnapshotCache<T> = { hasValue: false };
+  return () => {
+    const next = selector(client.snapshots());
+    if (cache.hasValue && isEqual(cache.value, next)) {
+      return cache.value;
+    }
+    cache = { hasValue: true, value: next };
+    return next;
+  };
+}
+
 export function useSnapshotValue<T>(
   client: SimClient,
   selector: (pair: SnapshotPair) => T,
@@ -97,15 +115,25 @@ export function useSnapshotValue<T>(
     (onStoreChange: () => void) => subscribeSnapshotClock(client, intervalMs, onStoreChange),
     [client, intervalMs],
   );
-  const cacheRef = useRef<SnapshotCache<T>>({ hasValue: false });
+  const readerRef = useRef<{
+    client: SimClient;
+    selector: (pair: SnapshotPair) => T;
+    isEqual: (a: T, b: T) => boolean;
+    read: () => T;
+  } | null>(null);
   const getSnapshot = useCallback((): T => {
-    const next = selector(client.snapshots());
-    const cached = cacheRef.current;
-    if (cached.hasValue && isEqual(cached.value, next)) {
-      return cached.value;
+    const cur = readerRef.current;
+    if (
+      cur === null ||
+      cur.client !== client ||
+      cur.selector !== selector ||
+      cur.isEqual !== isEqual
+    ) {
+      const read = createSnapshotReader(client, selector, isEqual);
+      readerRef.current = { client, selector, isEqual, read };
+      return read();
     }
-    cacheRef.current = { hasValue: true, value: next };
-    return next;
+    return cur.read();
   }, [client, selector, isEqual]);
 
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);

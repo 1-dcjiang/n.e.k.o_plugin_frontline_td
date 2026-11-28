@@ -97,7 +97,11 @@
       "invalid_target": "target is impassable",
       "no_units": "no controllable units",
       "other": "unknown reason"
-    }
+    },
+    "crash_title": "Interface Render Error",
+    "crash_hint": "The tactical HUD encountered an unexpected error. You can restart the match.",
+    "webgl_lost": "WebGL rendering context lost. Match has been paused.",
+    "webgl_rebuild": "Rebuild Canvas"
   },
   "help": {
     "title": "Keybindings",

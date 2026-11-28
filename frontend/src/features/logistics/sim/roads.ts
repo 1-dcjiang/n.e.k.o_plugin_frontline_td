@@ -147,5 +147,7 @@ export function loadRoads(env: LogisticsEnv, data: Serializable): void {
   const raw = data as unknown as { data: number[]; v: number };
   env.roads.set(raw.data);
   env.roadVersion = raw.v;
-  env.roadDirty = true;
+  // RoadLayer is restored directly from state.layers; keep roadDirty false so
+  // the first post-restore tick does not emit a spurious changedLayers entry.
+  env.roadDirty = false;
 }

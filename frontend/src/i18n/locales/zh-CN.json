@@ -97,7 +97,11 @@
       "invalid_target": "目标不可通行",
       "no_units": "没有可指挥的单位",
       "other": "未知原因"
-    }
+    },
+    "crash_title": "界面渲染异常",
+    "crash_hint": "战术界面遇到未捕获错误，您可以尝试重新开始本局。",
+    "webgl_lost": "WebGL 渲染上下文已丢失，对局已自动暂停。",
+    "webgl_rebuild": "重建画面"
   },
   "help": {
     "title": "快捷键说明",

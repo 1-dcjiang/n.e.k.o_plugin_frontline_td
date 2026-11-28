@@ -40,6 +40,9 @@
 }
 
 .workerAlert {
+  pointer-events: auto;
+  justify-content: space-between;
+  gap: var(--space-2);
   border-color: var(--semantic-danger);
   background: var(--surface-toast-danger);
   color: var(--text-primary);
@@ -47,6 +50,12 @@
     0 0 16px var(--semantic-danger-glow),
     var(--shadow-panel);
   font-weight: 600;
+}
+
+.workerMessage {
+  min-width: 0;
+  flex: 1;
+  word-break: break-word;
 }
 
 .tone-danger {

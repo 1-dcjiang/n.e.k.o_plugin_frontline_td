@@ -272,9 +272,10 @@ function buildApi(
       return blockedCells.slice();
     },
     load(data) {
-      // No dirty flag: the blocked layer is itself restored from the save,
-      // so remirroring would only mark a spurious changedLayers entry and
-      // diverge the hash from an uninterrupted run.
+      // Clear dirty too: the blocked layer is itself restored from the save,
+      // and reused modules from createSimulation/resolveSetup may still hold
+      // an unmirrored onStart dirty flag.
+      dirty = false;
       blockedCells.set(data as Uint8Array);
     },
     takeDirty() {

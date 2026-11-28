@@ -1,12 +1,15 @@
-// combat.nearestHostile / weaponRange (A2): the public query reads the
-// bucket grid built by the last combat_intent run — called from orders
-// it intentionally sees the previous tick's positions (documented
-// staleness). Ties are deterministic by entity id.
+// combat.nearestHostile / inWeaponReach / weaponRange: phase-fresh lazy
+// bucket rebuilds mean pre-movement queries at tick 0 (and immediately
+// after restoreSimulation) see current InWorld targetables without
+// cross-tick staleness. Ties are deterministic by entity id.
 import { describe, expect, it } from 'vitest';
 import type { EntityId } from '../../../core/index';
 import { toFactionId } from '../../../core/index';
+import { Faction, InWorld, restoreSimulation } from '../../../kernel/index';
 import type { SimModule, SystemContext } from '../../../kernel/index';
-import { F1, makeWorld, ROBOT, robotInit, run } from './test-world';
+import { Position } from '../../movement/sim/index';
+import { Weapon } from './components';
+import { F1, makeWorld, ROBOT, buildWorld, robotInit, run } from './test-world';
 import type { BuiltWorld } from './test-world';
 import type { CombatModule } from './module';
 
@@ -42,7 +45,7 @@ function probe(world: () => BuiltWorld, out: (EntityId | null | number)[]): SimM
 }
 
 describe('combat.nearestHostile', () => {
-  it('returns the nearest hostile, ties by lowest entity id', () => {
+  it('returns the nearest hostile at tick 0 and later ticks, ties by lowest entity id', () => {
     const out: (EntityId | null | number)[] = [];
     // The probe closes over w (assigned by makeWorld); w.combat exists
     // before the first run() tick.
@@ -56,15 +59,84 @@ describe('combat.nearestHostile', () => {
       extraModules: [probe(() => w, out)],
     });
     run(w, 2);
-    // The orders probe at tick 0 sees an empty grid (combat_intent has
-    // not run yet — the documented one-phase staleness); tick-1 entries
-    // (indices 5–9) read the grid built in tick 0.
-    expect(out[0]).toBeNull();
+    // Tick 0 orders lazily builds the bucket grid and sees current InWorld
+    // targetables immediately; tick 1 matches.
+    expect(out[0]).toBe(w.alive(0));
+    expect(out[1]).toBe(w.alive(1));
+    expect(out[2]).toBeNull();
+    expect(out[3]).toBeNull();
+    expect(out[4]).toBeGreaterThan(0); // weaponRange
     // Equidistant hostiles → lowest id (first spawned).
     expect(out[5]).toBe(w.alive(0));
     expect(out[6]).toBe(w.alive(1));
     expect(out[7]).toBeNull();
     expect(out[8]).toBeNull();
     expect(out[9]).toBeGreaterThan(0); // weaponRange
+  });
+
+  it('orders queries return identical results on the first tick after restoreSimulation', () => {
+    interface OrdersSample {
+      tick: number;
+      nearest: EntityId | null;
+      inReachNear: boolean;
+      inReachFar: boolean;
+    }
+    const samplesA: OrdersSample[] = [];
+    const samplesB: OrdersSample[] = [];
+    const makeOpts = (worldRef: () => BuiltWorld, sink: OrdersSample[]) => ({
+      rows: ['.' + '.'.repeat(29)],
+      entities: [
+        { parts: robotInit(ROBOT, 5, 0), faction: 1 },
+        { parts: robotInit(ROBOT, 25, 0), faction: 1 },
+        { parts: robotInit(ROBOT, 7, 0), faction: 2 },
+      ],
+      factions: [1, 2],
+      extraModules: [
+        {
+          id: 'frontline_td:test.restore_q',
+          install(builder) {
+            builder.system({
+              id: 'frontline_td:test.restore_q',
+              phase: 'orders' as const,
+              run(ctx: SystemContext) {
+                const w = worldRef();
+                const fac = ctx.read(Faction);
+                const pos = ctx.read(Position);
+                const f1Units = [...ctx.query([Weapon, Position, Faction, InWorld])]
+                  .filter((id) => fac.id[id] === F1)
+                  .sort((x, y) => (pos.x[x] ?? 0) - (pos.x[y] ?? 0));
+                const nearId = f1Units[0] as EntityId;
+                const farId = f1Units[1] as EntityId;
+                sink.push({
+                  tick: ctx.tick,
+                  nearest: w.combat.nearestHostile(ctx, F1, 5.5, 0.5, 30),
+                  inReachNear: w.combat.inWeaponReach(ctx, nearId),
+                  inReachFar: w.combat.inWeaponReach(ctx, farId),
+                });
+              },
+            });
+          },
+        } satisfies SimModule,
+      ],
+    });
+
+    const a = makeWorld(makeOpts(() => a, samplesA));
+    run(a, 3);
+    const saved = a.sim.serialize();
+
+    const b = buildWorld(makeOpts(() => b, samplesB));
+    b.attach(restoreSimulation(b.config, b.modules, saved));
+
+    run(a, 1);
+    run(b, 1);
+
+    const postA = samplesA[samplesA.length - 1];
+    const postB = samplesB[0];
+    expect(postA).toBeDefined();
+    expect(postB).toEqual(postA);
+    expect(postB?.nearest).not.toBeNull();
+    expect(postB?.inReachNear).toBe(true);
+    expect(postB?.inReachFar).toBe(false);
+    expect(b.sim.hash()).toBe(a.sim.hash());
   });
 });

@@ -4,6 +4,7 @@ import type { PrimaryMode } from '../client/interaction-store';
 
 export type Intent =
   | { kind: 'runtime.toggle_pause' }
+  | { kind: 'runtime.restart' }
   // Steps the speed index by delta over SPEED_STEPS (M4: -/= keys).
   | { kind: 'runtime.speed_step'; delta: number }
   | { kind: 'dev.toggle_panel' }

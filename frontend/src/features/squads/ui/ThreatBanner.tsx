@@ -17,7 +17,7 @@ interface ThreatSummary {
   ticksLeft: number;
 }
 
-function selectThreat(pair: SnapshotPair): ThreatSummary | null {
+export function selectThreat(pair: SnapshotPair): ThreatSummary | null {
   const latest = pair.latest;
   if (latest === null) {
     return null;
@@ -26,7 +26,7 @@ function selectThreat(pair: SnapshotPair): ThreatSummary | null {
   return bannerThreat(squads, latest.observer, latest.tick);
 }
 
-function sameThreat(a: ThreatSummary | null, b: ThreatSummary | null): boolean {
+export function sameThreat(a: ThreatSummary | null, b: ThreatSummary | null): boolean {
   if (a === null || b === null) {
     return a === b;
   }

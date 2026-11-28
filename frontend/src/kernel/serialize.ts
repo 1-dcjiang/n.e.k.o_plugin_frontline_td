@@ -317,9 +317,6 @@ export function restoreState(i: SimInternals, raw: Serializable): void {
       }
     }
   }
-  i.changedLayers = new Set();
-  i.lastChangedLayers = new Set(state.changedLayers);
-
   i.commandSeq = state.commands.seq;
   i.commandLogEntries = state.commands.log.map((entry) => entry);
   i.pendingCommands = state.commands.pending.map((pending) => ({
@@ -330,6 +327,11 @@ export function restoreState(i: SimInternals, raw: Serializable): void {
   for (const [id, data] of Object.entries(state.moduleStates)) {
     i.moduleStates.get(id)?.load(data);
   }
+  // Reset layer-dirty flags after moduleStates.load() so mirroring saved
+  // state into grid layers does not pollute changedLayers on the first
+  // post-restore tick.
+  i.changedLayers = new Set();
+  i.lastChangedLayers = new Set(state.changedLayers);
 
   // Controller private states load before the first post-restore step so
   // the restored controller decides from the same position the

@@ -10,21 +10,22 @@
 | [0001](../adr/0001-adr-process-and-docs.md) | ADR 流程与文档体系 | 已采纳；部分被 0041 取代（ADR 头部字段：新增可选的"部分取代"行）、部分被 0044 取代（ADR 头部字段：新增必填"实现"行，与"状态""部分取代"同属可更新的元数据）、部分被 0046 取代（ADR 领域取值"补给"改名为"物流"）、部分被 0064 取代（`docs/design/game_design.md` 冻结为无直接约束力的早期概念讨论归档，不再作为现行玩法规范；同时正式移除未启用的 `docs/guides/` 白名单） | 已实现 | wislap | M0 架构基线 | 2026-11-14 |
 | [0002](../adr/0002-plugin-form-static-panel.md) | 插件形态：static 面板 + Python 薄壳 | 已采纳；部分被 0032 取代（启动时主动请求显示模式） | 已实现 | wislap | M0 架构基线 | 2026-11-14 |
 | [0003](../adr/0003-tech-stack.md) | 技术栈 | 已采纳；部分被 0063 取代（新增运行时依赖 `@react-three/postprocessing`、`postprocessing`、`n8ao`） | 已实现 | wislap | M0 架构基线 | 2026-11-14 |
-| [0017](../adr/0017-anti-decay-mechanisms.md) | 防腐化机制 | 已采纳；部分被 0041 取代（棘轮的超长文件阈值、公共接口清单的形式）、部分被 0042 取代（CI 管道固定顺序：改为 verify:static → test → verify:build 三段、三个并行 job） | 已实现 | wislap | M0 架构基线 | 2026-11-14 |
+| [0017](../adr/0017-anti-decay-mechanisms.md) | 防腐化机制 | 已采纳；部分被 0041 取代（棘轮的超长文件阈值、公共接口清单的形式）、部分被 0042 取代（CI 管道固定顺序：改为 verify:static → test → verify:build 三段、三个并行 job）、部分被 0065 取代（棘轮指标新增 `viMockReact: 0`，强制禁止 `vi.mock('react')` 手写 Hook 替身） | 已实现 | wislap | M0 架构基线 | 2026-11-14 |
 | [0018](../adr/0018-licenses.md) | 许可证与依赖许可证 | 已采纳；部分被 0063 取代（补记三个后期处理依赖的许可证核查：MIT / Zlib / ISC） | 已实现 | wislap | M0 架构基线 | 2026-11-14 |
 | [0024](../adr/0024-evaluation-framework.md) | 评估框架：性能基线与数值平衡 | 已采纳 | 部分（eval 尚无独立数值平衡计算工具） | wislap | M1 前置 | 2026-11-15 |
 | [0032](../adr/0032-host-display-autopause.md) | 宿主显示模式与自动暂停 | 已采纳 | 已实现 | wislap | M3 跨模块参考实现 | 2026-11-17 |
 | [0033](../adr/0033-design-checklist-referenced-items.md) | 《设计决策清单 v2》被引用条目 | 已采纳 | 已实现 | wislap | M3 跨模块参考实现 | 2026-11-17 |
 | [0037](../adr/0037-eval-bots-balance-runner.md) | 策略机器人与对拍 | 已采纳；部分被 0042 取代（确定性测试重命名为 eval/determinism.scenario.test.ts 并共享对局运行） | 已实现 | wislap | M4 MVP 收尾 | 2026-11-17 |
 | [0040](../adr/0040-entity-id-reuse-component-reads.md) | 实体 ID 复用与组件数组读取 | 已采纳 | 已实现 | wislap | M5 | 2026-11-18 |
-| [0041](../adr/0041-governance-and-indexes-v2.md) | 门禁与索引 v2 | 已采纳；部分被 0042 取代（CI 单一顺序 job 描述改为并行 job；整局冒烟重命名为 eval/match-smoke.scenario.test.ts） | 已实现 | wislap | 治理 | 2026-11-18 |
+| [0041](../adr/0041-governance-and-indexes-v2.md) | 门禁与索引 v2 | 已采纳；部分被 0042 取代（CI 单一顺序 job 描述改为并行 job；整局冒烟重命名为 eval/match-smoke.scenario.test.ts）、部分被 0065 取代（补齐客户端 UI 与纯 Node 测试防线，收口“React 组件测试仍缺”未覆盖项） | 已实现 | wislap | 治理 | 2026-11-18 |
 | [0042](../adr/0042-verification-segmentation-parallel-ci.md) | 验证分段与 CI 并行 | 已采纳；部分被 0063 取代（`verify:static` 新增 `check:styles` 并与 `verify` 一并改为 `run-parallel.ts` 并发执行） | 已实现 | wislap | 治理 | 2026-11-18 |
-| [0043](../adr/0043-review-remediation.md) | 评审整改约定 | 已采纳 | 已实现 | wislap | 治理 | 2026-11-18 |
+| [0043](../adr/0043-review-remediation.md) | 评审整改约定 | 已采纳；部分被 0065 取代（Worker 崩溃路径升级为 `ErrorBoundary` + `ToastStack` `runtime.restart` 重建失效 Worker 与 WebGL 上下文丢失 `<Canvas>` 重挂恢复；`sim-order.test.ts` 扩展为 4 组全量依赖序断言） | 已实现 | wislap | 治理 | 2026-11-18 |
 | [0044](../adr/0044-adr-implementation-field.md) | ADR 实现状态字段 | 已采纳 | 已实现 | wislap | 治理 | 2026-11-18 |
 | [0046](../adr/0046-doc-consistency-conventions.md) | 文档一致性约定 | 已采纳 | 已实现 | wislap | 治理 | 2026-11-20 |
 | [0061](../adr/0061-doc-abstraction-and-tuning-records.md) | 文档抽象层级与调参记录约定 | 已采纳 | 已实现 | wislap | 治理 | 2026-11-22 |
 | [0062](../adr/0062-client-contribution-registry.md) | 客户端贡献点注册：场景层、HUD 面板、检视器与小地图由功能声明、app 装配 | 已采纳；部分被 0063 取代（落地契约校正：`{ ctx }` 包装属性、`ui/inspector` 的 `InspectorSubjectDef`、`ui/minimap` 的 `MinimapRasterDef`/`MinimapMarkDef`、第 5 类 `CanvasIntentHandlerDef` 与 4 段 `SCENE_ORDER`） | 已实现 | wislap | 前端重构 P3 | 2026-11-24 |
 | [0064](../adr/0064-downgrade-game-design-doc-to-historical-draft.md) | 将 `game_design.md` 降级为无约束力的早期概念讨论归档 | 已采纳 | 已实现 | wislap | 文档治理收口 | 2026-11-28 |
+| [0065](../adr/0065-third-review-remediation-and-agent-guardrails.md) | 第三轮外部评审整改与 Agent 防误判护栏 | 已采纳 | 已实现 | wislap | 治理 | 2026-11-28 |
 
 ### 架构
 | 编号 | 标题 | 状态 | 实现 | 决策者 | 批次 | 日期 |
@@ -36,7 +37,7 @@
 | [0014](../adr/0014-data-driven-boundaries.md) | 数据驱动的边界 | 已采纳 | 部分（局内解锁未做，carryIn.unlocks 有 schema 无消费方） | wislap | M0 架构基线 | 2026-11-14 |
 | [0019](../adr/0019-factions-and-pluggable-modes.md) | 阵营模型与玩法可插拔 | 已采纳；部分被 0038 取代（归属变更方式：占领后新建实体，不改写 Faction） | 已实现 | wislap | M1 前置 | 2026-11-15 |
 | [0023](../adr/0023-grid-layers-groups-commands-rng-runtime-limits.md) | 网格图层、编组、命令 schema、RNG 登记与运行时限制 | 已采纳；部分被 0034 取代（编组可嵌套：小队为单层，嵌套编组不做） | 部分（经济收入来源注册接口、MatchSetup 开局修正值与局外进度前端占位未做） | wislap | M1 前置 | 2026-11-15 |
-| [0045](../adr/0045-second-review-conventions.md) | 第二轮评审整改约定 | 已采纳 | 已实现 | wislap | 治理 | 2026-11-20 |
+| [0045](../adr/0045-second-review-conventions.md) | 第二轮评审整改约定 | 已采纳；部分被 0065 取代（`combat` 空间分桶由跨 tick 复用升级为同 tick 阶段保鲜惰性重建与 `combat_intent` 刷新并统一 `findNearestHostile`；补充 Worker 崩溃后可恢复路径） | 已实现 | wislap | 治理 | 2026-11-20 |
 | [0047](../adr/0047-component-ownership-manifest.md) | 组件归属声明与契约清单 | 已采纳 | 已实现 | wislap | 治理 | 2026-11-20 |
 
 ### 模拟
@@ -173,6 +174,7 @@
 - [0046 文档一致性约定](../adr/0046-doc-consistency-conventions.md)
 - [0047 组件归属声明与契约清单](../adr/0047-component-ownership-manifest.md)
 - [0061 文档抽象层级与调参记录约定](../adr/0061-doc-abstraction-and-tuning-records.md)
+- [0065 第三轮外部评审整改与 Agent 防误判护栏](../adr/0065-third-review-remediation-and-agent-guardrails.md)
 
 ### F1 客户端交互底座（2026-11-20）
 - [0048 客户端交互模式、检视焦点与强类型检查器契约](../adr/0048-interaction-modes-and-inspector-contract.md)

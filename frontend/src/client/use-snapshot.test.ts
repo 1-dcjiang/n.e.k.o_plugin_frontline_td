@@ -1,85 +1,10 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toFactionId, toTick, type Snapshot } from '../core/index';
+import type { MatchSetup } from '../protocol/index';
 import type { SimClient, SnapshotPair } from './sim-client';
-
-// Minimal pure-JS React hook dispatcher for Node (no DOM globals).
-const hookState = {
-  refs: [] as { current: unknown }[],
-  callbacks: [] as { fn: unknown; deps: readonly unknown[] }[],
-  subs: [] as (
-    | {
-        subscribe: ((cb: () => void) => () => void) | null;
-        unsub: (() => void) | null;
-        value: unknown;
-      }
-    | undefined
-  )[],
-  idx: 0,
-  onRerender: () => undefined,
-};
-
-function resetHookState(): void {
-  for (const s of hookState.subs) {
-    s?.unsub?.();
-  }
-  hookState.refs = [];
-  hookState.callbacks = [];
-  hookState.subs = [];
-  hookState.idx = 0;
-  hookState.onRerender = () => undefined;
-}
-
-vi.mock('react', () => ({
-  useRef: <T>(initial: T): { current: T } => {
-    const i = hookState.idx++;
-    let cell = hookState.refs[i];
-    if (cell === undefined) {
-      cell = { current: initial };
-      hookState.refs[i] = cell;
-    }
-    return cell as { current: T };
-  },
-  useCallback: <T extends (...args: never[]) => unknown>(fn: T, deps: readonly unknown[]): T => {
-    const i = hookState.idx++;
-    const prev = hookState.callbacks[i];
-    if (
-      prev !== undefined &&
-      prev.deps.length === deps.length &&
-      prev.deps.every((d, k) => Object.is(d, deps[k]))
-    ) {
-      return prev.fn as T;
-    }
-    hookState.callbacks[i] = { fn, deps };
-    return fn;
-  },
-  useSyncExternalStore: <T>(
-    subscribe: (onStoreChange: () => void) => () => void,
-    getSnapshot: () => T,
-  ): T => {
-    const i = hookState.idx++;
-    let entry = hookState.subs[i];
-    if (entry === undefined) {
-      entry = { subscribe: null, unsub: null, value: undefined };
-      hookState.subs[i] = entry;
-    }
-    const next = getSnapshot();
-    entry.value = next;
-    if (entry.subscribe !== subscribe) {
-      entry.unsub?.();
-      entry.subscribe = subscribe;
-      entry.unsub = subscribe(() => {
-        const updated = getSnapshot();
-        if (!Object.is(entry.value, updated)) {
-          entry.value = updated;
-          hookState.onRerender();
-        }
-      });
-    }
-    return next;
-  },
-}));
-
-const { subscribeSnapshotClock, useSnapshotValue } = await import('./use-snapshot');
+import { createSnapshotReader, subscribeSnapshotClock, useSnapshotValue } from './use-snapshot';
 
 function makeClient(initialTick: number): {
   client: SimClient;
@@ -281,67 +206,125 @@ describe('subscribeSnapshotClock', () => {
   });
 });
 
+describe('createSnapshotReader', () => {
+  it('preserves cached reference while isEqual holds and updates on changes or restart', () => {
+    const { client, setTick } = makeClient(1);
+    const sameBucket = (a: { bucket: number }, b: { bucket: number }): boolean =>
+      a.bucket === b.bucket;
+    const read = createSnapshotReader(
+      client,
+      (pair) => ({ bucket: Math.floor((pair.latest?.tick ?? 0) / 10) }),
+      sameBucket,
+    );
+
+    const first = read();
+    expect(first).toEqual({ bucket: 0 });
+
+    // Tick changes within same bucket -> returns exact cached reference.
+    setTick(5);
+    expect(read()).toBe(first);
+
+    // Tick crosses into next bucket -> returns new object reference.
+    setTick(12);
+    const second = read();
+    expect(second).toEqual({ bucket: 1 });
+    expect(second).not.toBe(first);
+
+    // Restart clears latest to null -> updates value.
+    client.restart({} as MatchSetup);
+    const afterRestart = read();
+    expect(afterRestart).toEqual({ bucket: 0 });
+    expect(afterRestart).not.toBe(second);
+  });
+
+  it('uses Object.is by default when isEqual is omitted', () => {
+    const { client, setTick } = makeClient(4);
+    const read = createSnapshotReader(client, (pair) => pair.latest?.tick ?? -1);
+
+    expect(read()).toBe(4);
+    setTick(7);
+    expect(read()).toBe(7);
+    setTick(null);
+    expect(read()).toBe(-1);
+  });
+});
+
 describe('useSnapshotValue', () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-    resetHookState();
-  });
+  function SnapshotProbe({
+    client,
+    selector,
+    isEqual,
+  }: {
+    client: SimClient;
+    selector: (pair: SnapshotPair) => { bucket: number };
+    isEqual: (a: { bucket: number }, b: { bucket: number }) => boolean;
+  }) {
+    const value = useSnapshotValue(client, selector, isEqual, 100);
+    return createElement('span', null, `bucket:${value.bucket}`);
+  }
 
-  afterEach(() => {
-    resetHookState();
-    vi.useRealTimers();
-  });
-
-  it('skips re-render when isEqual returns true and re-syncs immediately when client or selector changes', () => {
+  it('renders selected snapshot values and reflects updates, restart, and client/selector swaps', () => {
     const { client: clientA, setTick: setTickA } = makeClient(1);
     const { client: clientB } = makeClient(99);
     const sameBucket = (a: { bucket: number }, b: { bucket: number }): boolean =>
       a.bucket === b.bucket;
-
-    let renders = 0;
-    let lastValue: { bucket: number } | undefined;
-    let activeClient = clientA;
-    let activeSelector = (pair: SnapshotPair): { bucket: number } => ({
+    const bucketSelector = (pair: SnapshotPair): { bucket: number } => ({
       bucket: Math.floor((pair.latest?.tick ?? 0) / 10),
     });
 
-    const render = (): { bucket: number } => {
-      hookState.idx = 0;
-      renders += 1;
-      lastValue = useSnapshotValue(activeClient, activeSelector, sameBucket, 100);
-      return lastValue;
-    };
-    hookState.onRerender = () => {
-      render();
-    };
+    expect(
+      renderToStaticMarkup(
+        createElement(SnapshotProbe, {
+          client: clientA,
+          selector: bucketSelector,
+          isEqual: sameBucket,
+        }),
+      ),
+    ).toBe('<span>bucket:0</span>');
 
-    expect(render()).toEqual({ bucket: 0 });
-    expect(renders).toBe(1);
-
-    // Tick changes within same bucket -> isEqual holds -> no re-render.
-    setTickA(5);
-    vi.advanceTimersByTime(100);
-    expect(renders).toBe(1);
-
-    // Tick crosses into next bucket -> triggers re-render.
     setTickA(12);
-    vi.advanceTimersByTime(100);
-    expect(renders).toBe(2);
-    expect(lastValue).toEqual({ bucket: 1 });
+    expect(
+      renderToStaticMarkup(
+        createElement(SnapshotProbe, {
+          client: clientA,
+          selector: bucketSelector,
+          isEqual: sameBucket,
+        }),
+      ),
+    ).toBe('<span>bucket:1</span>');
 
-    // Restart clears latest to null -> triggers re-render.
-    clientA.restart({} as Parameters<typeof clientA.restart>[0]);
-    expect(renders).toBe(3);
-    expect(lastValue).toEqual({ bucket: 0 });
+    clientA.restart({} as MatchSetup);
+    expect(
+      renderToStaticMarkup(
+        createElement(SnapshotProbe, {
+          client: clientA,
+          selector: bucketSelector,
+          isEqual: sameBucket,
+        }),
+      ),
+    ).toBe('<span>bucket:0</span>');
 
-    // Switching client re-syncs immediately during render.
-    activeClient = clientB;
-    expect(render()).toEqual({ bucket: 9 });
+    expect(
+      renderToStaticMarkup(
+        createElement(SnapshotProbe, {
+          client: clientB,
+          selector: bucketSelector,
+          isEqual: sameBucket,
+        }),
+      ),
+    ).toBe('<span>bucket:9</span>');
 
-    // Switching selector re-syncs immediately during render.
-    activeSelector = (pair: SnapshotPair): { bucket: number } => ({
+    const plusOneSelector = (pair: SnapshotPair): { bucket: number } => ({
       bucket: (pair.latest?.tick ?? 0) + 1,
     });
-    expect(render()).toEqual({ bucket: 100 });
+    expect(
+      renderToStaticMarkup(
+        createElement(SnapshotProbe, {
+          client: clientB,
+          selector: plusOneSelector,
+          isEqual: sameBucket,
+        }),
+      ),
+    ).toBe('<span>bucket:100</span>');
   });
 });

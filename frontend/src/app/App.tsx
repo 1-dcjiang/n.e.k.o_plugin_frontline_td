@@ -11,6 +11,7 @@ import { CANVAS_INTENTS } from './canvas-intents';
 import { HUD_PANELS } from './hud-panels';
 import { SCENE_LAYERS } from './scene-layers';
 import { subscribeSelectionPruning } from './selection-pruning';
+import { ErrorBoundary } from '../ui/ErrorBoundary';
 import { Hud } from '../ui/Hud';
 
 export function App({
@@ -40,24 +41,26 @@ export function App({
 
   return (
     <main>
-      <GameCanvas
-        client={client}
-        db={db}
-        map={map}
-        layers={SCENE_LAYERS}
-        canvasIntents={CANVAS_INTENTS}
-        readHeights={readTerrainHeights}
-        panTracker={panTracker}
-        isHostile={isHostile}
-      />
-      <Hud
-        client={client}
-        db={db}
-        map={map}
-        isHostile={isHostile}
-        modeUi={<EndScreen client={client} onRestart={onRestart} />}
-        panels={HUD_PANELS}
-      />
+      <ErrorBoundary onRestart={onRestart}>
+        <GameCanvas
+          client={client}
+          db={db}
+          map={map}
+          layers={SCENE_LAYERS}
+          canvasIntents={CANVAS_INTENTS}
+          readHeights={readTerrainHeights}
+          panTracker={panTracker}
+          isHostile={isHostile}
+        />
+        <Hud
+          client={client}
+          db={db}
+          map={map}
+          isHostile={isHostile}
+          modeUi={<EndScreen client={client} onRestart={onRestart} />}
+          panels={HUD_PANELS}
+        />
+      </ErrorBoundary>
     </main>
   );
 }

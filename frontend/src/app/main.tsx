@@ -19,8 +19,9 @@ import type { MatchSetup } from '../protocol/index';
 import { App } from './App';
 import { createIntentRouter } from './dispatch';
 
-const worker = new Worker(new URL('./sim-worker.ts', import.meta.url), { type: 'module' });
-const client = createSimClient(worker);
+const client = createSimClient(
+  () => new Worker(new URL('./sim-worker.ts', import.meta.url), { type: 'module' }),
+);
 const capture = getCapture();
 const setup = defaultSetup(capture?.seed ?? Date.now() >>> 0);
 client.start(setup);
@@ -71,7 +72,13 @@ if (capture !== null) {
 }
 
 const panTracker = createPanTracker();
-const router = createIntentRouter({ client, db });
+const router = createIntentRouter({
+  client,
+  db,
+  onRestart: () => {
+    restart();
+  },
+});
 
 installKeyboard(window, () => useInteractionStore.getState().mode, router.dispatch);
 installPanTracking(window, panTracker);

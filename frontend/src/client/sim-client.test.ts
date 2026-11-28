@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { toFactionId, toTick } from '../core/index';
 import type { Snapshot } from '../core/index';
-import type { RuntimeStats, WorkerToMain } from '../protocol/index';
+import type { MainToWorker, MatchSetup, RuntimeStats, WorkerToMain } from '../protocol/index';
 import type { CaptureSpec } from './capture-mode';
 import { useRuntimeStore } from './runtime-store';
 import type { WorkerLike } from './sim-client';
@@ -123,6 +123,75 @@ describe('createSimClient', () => {
     worker.emit({ kind: 'snapshot', snapshot: snap(3, [ev(4)]) });
     const next = client.eventsSince(cursor);
     expect(next.events.map((e) => (e.payload as { n: number }).n)).toEqual([4]);
+  });
+
+  it('recreates the worker via factory on restart after onerror/onmessageerror', () => {
+    type TrackedWorker = WorkerLike & {
+      posted: MainToWorker[];
+      terminated: boolean;
+      emit(message: WorkerToMain): void;
+    };
+    const created: TrackedWorker[] = [];
+    const makeWorker = (): TrackedWorker => {
+      let listener: ((event: MessageEvent<WorkerToMain>) => void) | null = null;
+      const w: TrackedWorker = {
+        posted: [],
+        terminated: false,
+        postMessage: (msg) => {
+          w.posted.push(msg);
+        },
+        addEventListener: (_type, cb) => {
+          listener = cb;
+        },
+        terminate: () => {
+          w.terminated = true;
+        },
+        emit(message) {
+          listener?.({ data: message } as MessageEvent<WorkerToMain>);
+        },
+      };
+      created.push(w);
+      return w;
+    };
+
+    const client = createSimClient(makeWorker);
+    expect(created).toHaveLength(1);
+    const first = created[0];
+    expect(first).toBeDefined();
+    if (first === undefined) {
+      return;
+    }
+
+    const setup = { mapId: 'frontline_td:valley', seed: 1 } as MatchSetup;
+    client.start(setup);
+    expect(first.posted.map((m) => m.kind)).toEqual(['start']);
+
+    // Healthy restart reuses the existing worker.
+    client.restart(setup);
+    expect(created).toHaveLength(1);
+    expect(first.terminated).toBe(false);
+    expect(first.posted.map((m) => m.kind)).toEqual(['start', 'restart']);
+
+    // Hard worker failure -> restart terminates dead worker, spawns fresh one, sends start.
+    first.onerror?.({ message: 'worker crashed' } as ErrorEvent);
+    expect(useRuntimeStore.getState().error).toBe('worker crashed');
+
+    client.restart(setup);
+    expect(first.terminated).toBe(true);
+    expect(created).toHaveLength(2);
+    const second = created[1];
+    expect(second).toBeDefined();
+    if (second === undefined) {
+      return;
+    }
+    expect(second.posted.map((m) => m.kind)).toEqual(['start']);
+    expect(useRuntimeStore.getState().error).toBeNull();
+
+    // Late messages on the terminated worker are ignored; messages on the new worker work.
+    first.emit({ kind: 'snapshot', snapshot: snapshot(99, {}) });
+    expect(client.snapshots().latest).toBeNull();
+    second.emit({ kind: 'snapshot', snapshot: snapshot(1, {}) });
+    expect(client.snapshots().latest?.tick).toBe(1);
   });
 });
 

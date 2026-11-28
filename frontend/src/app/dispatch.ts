@@ -35,7 +35,11 @@ export interface AppIntentRouter extends IntentRouter {
   resetLastDigit(): void;
 }
 
-export function createIntentRouter(deps: { client: SimClient; db: ContentDb }): AppIntentRouter {
+export function createIntentRouter(deps: {
+  client: SimClient;
+  db: ContentDb;
+  onRestart?: (() => void) | undefined;
+}): AppIntentRouter {
   const { client, db } = deps;
   let canvas: IntentDispatch | null = null;
   let lastDigit: DigitPress | null = null;
@@ -44,6 +48,9 @@ export function createIntentRouter(deps: { client: SimClient; db: ContentDb }): 
     switch (intent.kind) {
       case 'runtime.toggle_pause':
         client.togglePause();
+        return;
+      case 'runtime.restart':
+        deps.onRestart?.();
         return;
       case 'runtime.speed_step': {
         const stats = useRuntimeStore.getState().stats;

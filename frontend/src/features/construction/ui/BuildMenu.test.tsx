@@ -1,237 +1,173 @@
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { IntentContext, type IntentRouter } from '../../../client/intent';
 import { loadContent } from '../../../content/index';
-import type { StateCreator } from 'zustand/vanilla';
 import type { HudContext } from '../../../ui/hud-panels';
 
-const hookState = {
-  states: [] as unknown[],
-  memos: [] as { value: unknown; deps: readonly unknown[] }[],
-  effects: [] as {
-    deps: readonly unknown[] | undefined;
-    cleanup: (() => void) | undefined;
-  }[],
-  callbacks: [] as { fn: unknown; deps: readonly unknown[] }[],
-  stateIdx: 0,
-  memoIdx: 0,
-  effectIdx: 0,
-  callbackIdx: 0,
-};
-
-function resetHooks(): void {
-  for (const eff of hookState.effects) {
-    eff.cleanup?.();
-  }
-  hookState.states = [];
-  hookState.memos = [];
-  hookState.effects = [];
-  hookState.callbacks = [];
-  hookState.stateIdx = 0;
-  hookState.memoIdx = 0;
-  hookState.effectIdx = 0;
-  hookState.callbackIdx = 0;
-}
-
-function unmountAll(): void {
-  for (const eff of hookState.effects) {
-    eff.cleanup?.();
-    eff.cleanup = undefined;
-  }
-}
-
-vi.mock('react', async () => {
-  const actual = await vi.importActual<typeof import('react')>('react');
-  const hooks = {
-    useState: <T,>(initial: T | (() => T)): [T, (next: T | ((prev: T) => T)) => void] => {
-      const i = hookState.stateIdx++;
-      if (!(i in hookState.states)) {
-        hookState.states[i] = typeof initial === 'function' ? (initial as () => T)() : initial;
-      }
-      const setState = (next: T | ((prev: T) => T)) => {
-        hookState.states[i] =
-          typeof next === 'function' ? (next as (prev: T) => T)(hookState.states[i] as T) : next;
-      };
-      return [hookState.states[i] as T, setState];
-    },
-    useMemo: <T,>(factory: () => T, deps: readonly unknown[]): T => {
-      const i = hookState.memoIdx++;
-      const prev = hookState.memos[i];
-      if (
-        prev !== undefined &&
-        prev.deps.length === deps.length &&
-        prev.deps.every((d, k) => Object.is(d, deps[k]))
-      ) {
-        return prev.value as T;
-      }
-      const value = factory();
-      hookState.memos[i] = { value, deps };
-      return value;
-    },
-    useEffect: (fn: () => (() => void) | undefined, deps?: readonly unknown[]): void => {
-      const i = hookState.effectIdx++;
-      const prev = hookState.effects[i];
-      const changed =
-        prev === undefined ||
-        deps === undefined ||
-        prev.deps === undefined ||
-        prev.deps.length !== deps.length ||
-        !prev.deps.every((d, k) => Object.is(d, deps[k]));
-      if (changed) {
-        prev?.cleanup?.();
-        const cleanup = fn();
-        hookState.effects[i] = {
-          deps,
-          cleanup,
-        };
-      }
-    },
-    useCallback: <T extends (...args: never[]) => unknown>(fn: T, deps: readonly unknown[]): T => {
-      const i = hookState.callbackIdx++;
-      const prev = hookState.callbacks[i];
-      if (
-        prev !== undefined &&
-        prev.deps.length === deps.length &&
-        prev.deps.every((d, k) => Object.is(d, deps[k]))
-      ) {
-        return prev.fn as T;
-      }
-      hookState.callbacks[i] = { fn, deps };
-      return fn;
-    },
-    useSyncExternalStore: <T,>(
-      _subscribe: (onStoreChange: () => void) => () => void,
-      getSnapshot: () => T,
-    ): T => getSnapshot(),
-    useDebugValue: () => undefined,
+vi.mock('zustand', async () => {
+  const { createStore } = await import('zustand/vanilla');
+  type Creator<T> = import('zustand/vanilla').StateCreator<T>;
+  const createImpl = <T,>(createState: Creator<T>) => {
+    const api = createStore<T>()(createState);
+    const useBound = (selector?: (s: T) => unknown): unknown =>
+      selector !== undefined ? selector(api.getState()) : api.getState();
+    return Object.assign(useBound, api);
   };
   return {
-    ...actual,
-    ...hooks,
-    default: {
-      ...actual,
-      ...hooks,
-    },
+    create: (<T,>(createState?: Creator<T>) =>
+      createState !== undefined
+        ? createImpl(createState)
+        : (fn: Creator<T>) => createImpl(fn)) as unknown,
   };
-});
-
-vi.mock('zustand', async () => {
-  const { createStore } =
-    await vi.importActual<typeof import('zustand/vanilla')>('zustand/vanilla');
-  const createImpl = <T,>(initializer: StateCreator<T>) => {
-    const api = createStore(initializer);
-    const useBoundStore = <U = T,>(selector?: (state: T) => U): U =>
-      selector !== undefined ? selector(api.getState()) : (api.getState() as unknown as U);
-    return Object.assign(useBoundStore, api);
-  };
-  const create = <T,>(initializer?: StateCreator<T>) =>
-    initializer !== undefined ? createImpl(initializer) : createImpl;
-  return { create };
 });
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string) => key,
-  }),
-}));
-
-vi.mock('../../../client/intent', () => ({
-  useIntentRouter: () => ({
-    dispatch: vi.fn(),
-    setCanvasHandler: vi.fn(),
+    t: (key: string, opts?: Record<string, unknown>) => {
+      if (opts === undefined) {
+        return key;
+      }
+      const parts = Object.entries(opts)
+        .filter(([k]) => k !== 'defaultValue')
+        .map(([k, v]) => `${k}=${String(v)}`);
+      return parts.length > 0 ? `${key}:${parts.join(',')}` : key;
+    },
   }),
 }));
 
 const { useInteractionStore } = await import('../../../client/interaction-store');
-const { createBuildMenuPanel } = await import('./BuildMenu');
+const { BuildMenuView, createBuildMenuPanel, scheduleBuildMenuThumbnails } =
+  await import('./BuildMenu');
 
-describe('createBuildMenuPanel lazy thumbnails', () => {
+const noopRouter: IntentRouter = {
+  dispatch: () => undefined,
+  setCanvasHandler: () => undefined,
+};
+
+describe('scheduleBuildMenuThumbnails', () => {
   const db = loadContent();
 
   beforeEach(() => {
     vi.useFakeTimers();
-    resetHooks();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('defers thumbnail rendering to a macrotask and delivers the result once ready', () => {
+    const expected = new Map([['frontline_td:turret', 'data:image/png;base64,x']]);
+    const renderThumbnails = vi.fn(() => expected);
+    const onReady = vi.fn();
+
+    const cancel = scheduleBuildMenuThumbnails(renderThumbnails, db, onReady);
+    expect(renderThumbnails).not.toHaveBeenCalled();
+    expect(onReady).not.toHaveBeenCalled();
+
+    vi.runAllTimers();
+    expect(renderThumbnails).toHaveBeenCalledTimes(1);
+    expect(renderThumbnails).toHaveBeenCalledWith(db);
+    expect(onReady).toHaveBeenCalledTimes(1);
+    expect(onReady).toHaveBeenCalledWith(expected);
+
+    cancel();
+  });
+
+  it('cancels pending thumbnail timer when leaving build mode or unmounting before timeout', () => {
+    const renderThumbnails = vi.fn(() => new Map<string, string>());
+    const onReady = vi.fn();
+
+    const cancel = scheduleBuildMenuThumbnails(renderThumbnails, db, onReady);
+    cancel();
+    vi.runAllTimers();
+
+    expect(renderThumbnails).not.toHaveBeenCalled();
+    expect(onReady).not.toHaveBeenCalled();
+  });
+
+  it('does not invoke onReady if cancelled before callback finishes', () => {
+    let cancel: () => void = () => undefined;
+    const renderThumbnails = vi.fn(() => {
+      cancel();
+      return new Map([['frontline_td:turret', 'data:image/png;base64,x']]);
+    });
+    const onReady = vi.fn();
+
+    cancel = scheduleBuildMenuThumbnails(renderThumbnails, db, onReady);
+    vi.runAllTimers();
+
+    expect(renderThumbnails).toHaveBeenCalledTimes(1);
+    expect(onReady).not.toHaveBeenCalled();
+  });
+});
+
+describe('BuildMenu markup', () => {
+  const db = loadContent();
+  const ctx = { db } as unknown as HudContext;
+  const Panel = createBuildMenuPanel();
+
+  beforeEach(() => {
     useInteractionStore.getState().reset();
   });
 
   afterEach(() => {
-    resetHooks();
     useInteractionStore.getState().reset();
-    vi.useRealTimers();
   });
 
-  function mountAndRender(Panel: ReturnType<typeof createBuildMenuPanel>, ctxDb = db): unknown {
-    hookState.stateIdx = 0;
-    hookState.memoIdx = 0;
-    hookState.effectIdx = 0;
-    hookState.callbackIdx = 0;
-    return Panel({ ctx: { db: ctxDb } as unknown as HudContext });
+  function renderPanel(): string {
+    return renderToStaticMarkup(
+      <IntentContext.Provider value={noopRouter}>
+        <Panel ctx={ctx} />
+      </IntentContext.Provider>,
+    );
   }
 
-  it('does not render thumbnails on boot when mode !== build', () => {
-    const renderThumbnails = vi.fn(
-      () => new Map([['frontline_td:turret', 'data:image/png;base64,x']]),
-    );
-    const Panel = createBuildMenuPanel(renderThumbnails);
-
+  it('renders nothing outside build mode', () => {
     expect(useInteractionStore.getState().mode).toBe('command');
-    expect(mountAndRender(Panel)).toBeNull();
-    vi.runAllTimers();
-    expect(renderThumbnails).not.toHaveBeenCalled();
+    expect(renderPanel()).toBe('');
   });
 
-  it('renders thumbnails lazily once on first entry to build mode and caches across toggles', () => {
-    const renderThumbnails = vi.fn(
-      () => new Map([['frontline_td:turret', 'data:image/png;base64,x']]),
+  it('renders categories, demolish button, and buildable structure cards in build mode', () => {
+    useInteractionStore.getState().setMode('build');
+    const html = renderPanel();
+
+    expect(html).toContain('build.category.all');
+    expect(html).toContain('build.category.military');
+    expect(html).toContain('build.category.logistics');
+    expect(html).toContain('build.category.production');
+    expect(html).toContain('build.demolish_btn');
+    expect(html).toContain('aria-pressed="false"');
+    expect(html).toContain('structure.turret');
+    expect(html).not.toContain('<img');
+  });
+
+  it('marks demolish button pressed when demolish tool is active and marks selected card when place is active', () => {
+    useInteractionStore.getState().enterDemolish();
+    const demolishHtml = renderPanel();
+    expect(demolishHtml).toContain('build.demolish_btn');
+    expect(demolishHtml).toContain('aria-pressed="true"');
+
+    useInteractionStore.getState().enterPlace('frontline_td:turret');
+    const placeHtml = renderPanel();
+    expect(placeHtml).toContain('structure.turret');
+    expect(placeHtml).toContain('aria-pressed="true"');
+  });
+
+  it('filters buildable cards by category and renders thumbnail images when populated', () => {
+    const thumbs = new Map([['frontline_td:turret', 'data:image/png;base64,thumb']]);
+    const html = renderToStaticMarkup(
+      <BuildMenuView
+        db={db}
+        category="military"
+        onCategoryChange={() => undefined}
+        tool={{ kind: 'none' }}
+        thumbs={thumbs}
+        dispatch={() => undefined}
+      />,
     );
-    const Panel = createBuildMenuPanel(renderThumbnails);
 
-    // Boot in command mode.
-    expect(mountAndRender(Panel)).toBeNull();
-    vi.runAllTimers();
-    expect(renderThumbnails).not.toHaveBeenCalled();
-
-    // Enter build mode.
-    useInteractionStore.getState().setMode('build');
-    expect(mountAndRender(Panel)).not.toBeNull();
-    expect(renderThumbnails).not.toHaveBeenCalled();
-
-    // Macrotask fires and populates cached thumbs.
-    vi.runAllTimers();
-    expect(renderThumbnails).toHaveBeenCalledTimes(1);
-    expect(renderThumbnails).toHaveBeenCalledWith(db);
-
-    // Re-render in build mode, leave to command, and re-enter build mode: no duplicate render.
-    expect(mountAndRender(Panel)).not.toBeNull();
-    useInteractionStore.getState().setMode('command');
-    expect(mountAndRender(Panel)).toBeNull();
-    useInteractionStore.getState().setMode('build');
-    expect(mountAndRender(Panel)).not.toBeNull();
-    vi.runAllTimers();
-    expect(renderThumbnails).toHaveBeenCalledTimes(1);
-  });
-
-  it('cancels pending thumbnail timer if mode leaves build or panel unmounts before timeout', () => {
-    const renderThumbnails = vi.fn(() => new Map<string, string>());
-    const Panel = createBuildMenuPanel(renderThumbnails);
-
-    useInteractionStore.getState().setMode('build');
-    expect(mountAndRender(Panel)).not.toBeNull();
-    useInteractionStore.getState().setMode('command');
-    expect(mountAndRender(Panel)).toBeNull();
-    vi.runAllTimers();
-    expect(renderThumbnails).not.toHaveBeenCalled();
-
-    // Re-enter build and unmount before timeout fires.
-    useInteractionStore.getState().setMode('build');
-    expect(mountAndRender(Panel)).not.toBeNull();
-    unmountAll();
-    vi.runAllTimers();
-    expect(renderThumbnails).not.toHaveBeenCalled();
-  });
-
-  it('renders build menu cards cleanly when renderThumbnails is omitted', () => {
-    const Panel = createBuildMenuPanel();
-    useInteractionStore.getState().setMode('build');
-    expect(mountAndRender(Panel)).not.toBeNull();
-    vi.runAllTimers();
+    expect(html).toContain('structure.turret');
+    expect(html).toContain('src="data:image/png;base64,thumb"');
+    expect(html).not.toContain('structure.depot');
   });
 });

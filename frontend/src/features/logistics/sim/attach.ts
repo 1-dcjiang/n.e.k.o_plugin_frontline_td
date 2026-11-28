@@ -57,7 +57,19 @@ export function rebuildTopo(
   );
   env.topos.set(faction, topo);
   env.topoNodeIds.set(faction, ids);
-  ctx.writeLayer(env.layerW, faction as FactionId).set(topo.covered);
+  const cur = ctx.layer(env.layerW.layer, faction as FactionId);
+  let differed = cur.length !== topo.covered.length;
+  if (!differed) {
+    for (let k = 0; k < topo.covered.length; k++) {
+      if (cur[k] !== topo.covered[k]) {
+        differed = true;
+        break;
+      }
+    }
+  }
+  if (differed) {
+    ctx.writeLayer(env.layerW, faction as FactionId).set(topo.covered);
+  }
 }
 
 // The best completed node a hypothetical site `site` would link to:

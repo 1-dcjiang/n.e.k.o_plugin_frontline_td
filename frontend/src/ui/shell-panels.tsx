@@ -8,6 +8,7 @@ import { useInteractionStore, type PrimaryMode } from '../client/interaction-sto
 import { useIntentRouter } from '../client/intent';
 import { useRuntimeStore } from '../client/runtime-store';
 import { useSelectionStore } from '../client/selection-store';
+import type { SimClient } from '../client/sim-client';
 import { subscribeSnapshotClock } from '../client/use-snapshot';
 import { localName } from '../content/index';
 import { COMMAND_REJECTED } from '../core/index';
@@ -50,45 +51,68 @@ function ModeTabs() {
   );
 }
 
+// Subscribes to the coalesced 100 ms snapshot clock and resets its cursor
+// whenever client.restart() clears latest to null, forwarding each
+// COMMAND_REJECTED event's reason to onRejected.
+export function installRejectedToastDrain(
+  client: SimClient,
+  onRejected: (reason: string) => void,
+): () => void {
+  let cursor = 0;
+  const unsubRestart = client.subscribe(() => {
+    if (client.snapshots().latest === null) {
+      cursor = 0;
+    }
+  });
+  const drain = (): void => {
+    const first = client.eventsSince(cursor);
+    const delivered = first.cursor < cursor ? client.eventsSince(0) : first;
+    cursor = delivered.cursor;
+    for (const event of delivered.events) {
+      if (event.type === COMMAND_REJECTED.type) {
+        const reason = (event.payload as { reason?: string }).reason ?? 'unknown';
+        onRejected(reason);
+      }
+    }
+  };
+  drain();
+  const unsubClock = subscribeSnapshotClock(client, 100, drain);
+  return () => {
+    unsubClock();
+    unsubRestart();
+  };
+}
+
 // Polls the client event log on the coalesced 100 ms snapshot clock and
 // turns COMMAND_REJECTED events into danger toasts.
 function ToastsPanel({ ctx }: HudPanelProps) {
   const { t } = useTranslation();
+  const router = useIntentRouter();
   const workerError = useRuntimeStore((s) => s.error);
   const items = useToastStore((s) => s.items);
 
   useEffect(() => {
-    let cursor = 0;
-    const unsubRestart = ctx.client.subscribe(() => {
-      if (ctx.client.snapshots().latest === null) {
-        cursor = 0;
-      }
+    return installRejectedToastDrain(ctx.client, (reason) => {
+      useToastStore.getState().push(
+        'danger',
+        t('hud.rejected', {
+          reason: t(`reason.${reason}`, { defaultValue: t('hud.reject_reason.other') }),
+        }),
+      );
     });
-    const drain = (): void => {
-      const first = ctx.client.eventsSince(cursor);
-      const delivered = first.cursor < cursor ? ctx.client.eventsSince(0) : first;
-      cursor = delivered.cursor;
-      for (const event of delivered.events) {
-        if (event.type === COMMAND_REJECTED.type) {
-          const reason = (event.payload as { reason?: string }).reason ?? 'unknown';
-          useToastStore.getState().push(
-            'danger',
-            t('hud.rejected', {
-              reason: t(`reason.${reason}`, { defaultValue: t('hud.reject_reason.other') }),
-            }),
-          );
-        }
-      }
-    };
-    drain();
-    const unsubClock = subscribeSnapshotClock(ctx.client, 100, drain);
-    return () => {
-      unsubClock();
-      unsubRestart();
-    };
   }, [ctx.client, t]);
 
-  return <ToastStack workerError={workerError} errorPrefix={t('dev.error')} items={items} />;
+  return (
+    <ToastStack
+      workerError={workerError}
+      errorPrefix={t('dev.error')}
+      items={items}
+      restartLabel={t('end.restart')}
+      onRestart={() => {
+        router.dispatch({ kind: 'runtime.restart' });
+      }}
+    />
+  );
 }
 
 function GaugePanel({ ctx }: HudPanelProps) {

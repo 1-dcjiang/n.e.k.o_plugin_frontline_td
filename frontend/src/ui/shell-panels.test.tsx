@@ -1,27 +1,10 @@
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { IntentContext, type IntentRouter } from '../client/intent';
+import { createSimClient, type WorkerLike } from '../client/sim-client';
 import { COMMAND_REJECTED, toFactionId, toTick, type Snapshot } from '../core/index';
 import type { MatchSetup, WorkerToMain } from '../protocol/index';
-import { createSimClient, type WorkerLike } from '../client/sim-client';
-import type { HudContext, HudPanelProps } from './hud-panels';
-import { useToastStore } from './toast-store';
-
-interface EffectEntry {
-  deps: readonly unknown[];
-  cleanup: (() => void) | undefined;
-}
-
-const hookState = {
-  effects: [] as EffectEntry[],
-  idx: 0,
-};
-
-function resetHooks(): void {
-  for (const e of hookState.effects) {
-    e.cleanup?.();
-  }
-  hookState.effects = [];
-  hookState.idx = 0;
-}
+import type { HudContext } from './hud-panels';
 
 vi.mock('zustand', async () => {
   const { createStore } = await import('zustand/vanilla');
@@ -40,25 +23,6 @@ vi.mock('zustand', async () => {
   };
 });
 
-vi.mock('react', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('react')>();
-  return {
-    ...actual,
-    useEffect: (fn: () => (() => void) | undefined, deps: readonly unknown[]): void => {
-      const i = hookState.idx++;
-      const prev = hookState.effects[i];
-      const changed =
-        prev === undefined ||
-        prev.deps.length !== deps.length ||
-        prev.deps.some((d, k) => !Object.is(d, deps[k]));
-      if (changed) {
-        prev?.cleanup?.();
-        hookState.effects[i] = { deps, cleanup: fn() };
-      }
-    },
-  };
-});
-
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, opts?: { reason?: string }) =>
@@ -66,7 +30,9 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
-const { SHELL_HUD_PANELS } = await import('./shell-panels');
+const { useRuntimeStore } = await import('../client/runtime-store');
+const { useToastStore } = await import('./toast-store');
+const { SHELL_HUD_PANELS, installRejectedToastDrain } = await import('./shell-panels');
 
 function fakeWorker(): WorkerLike & { emit(message: WorkerToMain): void } {
   let listener: ((event: MessageEvent<WorkerToMain>) => void) | null = null;
@@ -95,47 +61,37 @@ function snapWithRejected(tick: number, reasons: string[]): Snapshot {
   };
 }
 
-describe('ToastsPanel', () => {
+const noopRouter: IntentRouter = {
+  dispatch: () => undefined,
+  setCanvasHandler: () => undefined,
+};
+
+describe('installRejectedToastDrain', () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    resetHooks();
-    useToastStore.setState({ items: [] });
   });
 
   afterEach(() => {
-    resetHooks();
-    useToastStore.setState({ items: [] });
     vi.useRealTimers();
   });
 
   it('resets its event cursor on client.restart() even when new events arrive within the 100 ms coalescer window', () => {
     const worker = fakeWorker();
     const client = createSimClient(worker);
-    const toastsDef = SHELL_HUD_PANELS.find((p) => p.id === 'shell.toasts');
-    expect(toastsDef).toBeDefined();
-    if (toastsDef === undefined) {
-      return;
-    }
-
-    const ctx = { client } as unknown as HudContext;
-    hookState.idx = 0;
-    const Toasts = toastsDef.Component as (props: HudPanelProps) => unknown;
-    Toasts({ ctx });
+    const rejected: string[] = [];
+    const cleanup = installRejectedToastDrain(client, (reason) => {
+      rejected.push(reason);
+    });
 
     // t=0: 5 rejected events advance cursor to 5.
     worker.emit({
       kind: 'snapshot',
       snapshot: snapWithRejected(1, ['pre_0', 'pre_1', 'pre_2', 'pre_3', 'pre_4']),
     });
-    expect(useToastStore.getState().items.map((i) => i.text)).toEqual([
-      'hud.rejected:reason.pre_1',
-      'hud.rejected:reason.pre_2',
-      'hud.rejected:reason.pre_3',
-      'hud.rejected:reason.pre_4',
-    ]);
+    expect(rejected).toEqual(['pre_0', 'pre_1', 'pre_2', 'pre_3', 'pre_4']);
 
     // t=20 ms: restart() resets worker eventSeq to 0 inside the 100 ms window.
-    useToastStore.setState({ items: [] });
+    rejected.length = 0;
     vi.advanceTimersByTime(20);
     client.restart({} as MatchSetup);
 
@@ -146,13 +102,68 @@ describe('ToastsPanel', () => {
       snapshot: snapWithRejected(1, ['post_0', 'post_1', 'post_2', 'post_3', 'post_4', 'post_5']),
     });
 
-    // t=100 ms: trailing flush must deliver all 6 post-restart events (last 4 retained by MAX_TOASTS=4).
+    // t=100 ms: trailing flush must deliver all 6 post-restart events.
     vi.advanceTimersByTime(60);
-    expect(useToastStore.getState().items.map((i) => i.text)).toEqual([
-      'hud.rejected:reason.post_2',
-      'hud.rejected:reason.post_3',
-      'hud.rejected:reason.post_4',
-      'hud.rejected:reason.post_5',
-    ]);
+    expect(rejected).toEqual(['post_0', 'post_1', 'post_2', 'post_3', 'post_4', 'post_5']);
+
+    // Cleanup unsubscribes from future updates.
+    cleanup();
+    rejected.length = 0;
+    vi.advanceTimersByTime(100);
+    worker.emit({
+      kind: 'snapshot',
+      snapshot: snapWithRejected(2, ['after_cleanup']),
+    });
+    vi.advanceTimersByTime(100);
+    expect(rejected).toEqual([]);
+  });
+});
+
+describe('ToastsPanel markup', () => {
+  const toastsDef = SHELL_HUD_PANELS.find((p) => p.id === 'shell.toasts');
+
+  beforeEach(() => {
+    useToastStore.setState({ items: [] });
+    useRuntimeStore.getState().reset();
+  });
+
+  afterEach(() => {
+    useToastStore.setState({ items: [] });
+    useRuntimeStore.getState().reset();
+  });
+
+  function renderToasts(): string {
+    expect(toastsDef).toBeDefined();
+    if (toastsDef === undefined) {
+      return '';
+    }
+    const Toasts = toastsDef.Component;
+    const client = createSimClient(fakeWorker());
+    return renderToStaticMarkup(
+      <IntentContext.Provider value={noopRouter}>
+        <Toasts ctx={{ client } as unknown as HudContext} />
+      </IntentContext.Provider>,
+    );
+  }
+
+  it('renders nothing when there is no worker error and no toast items', () => {
+    expect(renderToasts()).toBe('');
+  });
+
+  it('renders active toast items from useToastStore', () => {
+    useToastStore.setState({
+      items: [{ id: 't1', tone: 'danger', text: 'hud.rejected:reason.no_funds' }],
+    });
+    const html = renderToasts();
+    expect(html).toContain('hud.rejected:reason.no_funds');
+    expect(html).not.toContain('role="alert"');
+  });
+
+  it('renders workerError alert and restart button from useRuntimeStore', () => {
+    useRuntimeStore.getState().setError('worker crashed');
+    const html = renderToasts();
+    expect(html).toContain('role="alert"');
+    expect(html).toContain('dev.error worker crashed');
+    expect(html).toContain('end.restart');
   });
 });

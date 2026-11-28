@@ -465,6 +465,7 @@ export function restoreSimulation(
   // The snapshot must describe the last COMPLETED tick (i.tick - 1) so the
   // first controller decision after restore sees exactly what the
   // uninterrupted run's controllers saw, including that tick's events.
-  i.snapshotCache = { tick: i.tick - 1, byObserver: new Map() };
+  // Clamp at 0 so saving/restoring at tick 0 matches createSimulation().
+  i.snapshotCache = { tick: Math.max(0, i.tick - 1), byObserver: new Map() };
   return sim;
 }

@@ -9,6 +9,7 @@ import { useRuntimeStore } from './runtime-store';
 export interface WorkerLike {
   postMessage(message: MainToWorker): void;
   addEventListener(type: 'message', listener: (event: MessageEvent<WorkerToMain>) => void): void;
+  terminate?(): void;
   // Uncaught exception / deserialization failure inside the worker —
   // real Workers surface these on handler properties, not as messages.
   onerror?: ((event: ErrorEvent) => void) | null;
@@ -54,7 +55,7 @@ interface ClientEvent {
 // Retained event log cap — oldest entries are dropped past it.
 const EVENT_LOG_CAP = 4096;
 
-export function createSimClient(worker: WorkerLike): SimClient {
+export function createSimClient(workerOrFactory: WorkerLike | (() => WorkerLike)): SimClient {
   // The worker posts layer DELTAS (only changed layers); the client
   // re-completes each snapshot by carrying untouched layers forward from the
   // previous one.
@@ -70,6 +71,9 @@ export function createSimClient(worker: WorkerLike): SimClient {
   let eventSeq = 0;
   const eventLog: ClientEvent[] = [];
   const listeners = new Set<() => void>();
+  let activeWorker: WorkerLike;
+  let hardFailed = false;
+
   const notify = (): void => {
     for (const fn of [...listeners]) {
       if (listeners.has(fn)) {
@@ -85,65 +89,81 @@ export function createSimClient(worker: WorkerLike): SimClient {
     useRuntimeStore.getState().setError(message);
   };
 
-  worker.onerror = (event) => {
-    report(event.message === '' ? 'sim worker threw an uncaught error' : event.message);
-  };
-  worker.onmessageerror = () => {
-    report('sim worker posted an undeliverable message');
-  };
+  const attachWorker = (worker: WorkerLike): void => {
+    activeWorker = worker;
+    worker.onerror = (event) => {
+      if (worker !== activeWorker) {
+        return;
+      }
+      hardFailed = true;
+      report(event.message === '' ? 'sim worker threw an uncaught error' : event.message);
+    };
+    worker.onmessageerror = () => {
+      if (worker !== activeWorker) {
+        return;
+      }
+      hardFailed = true;
+      report('sim worker posted an undeliverable message');
+    };
 
-  worker.addEventListener('message', (event) => {
-    const message = event.data;
-    if (message.kind === 'snapshot') {
-      if (getCapture() !== null) {
-        if (pinnedTick !== null) {
+    worker.addEventListener('message', (event) => {
+      if (worker !== activeWorker) {
+        return;
+      }
+      const message = event.data;
+      if (message.kind === 'snapshot') {
+        if (getCapture() !== null) {
+          if (pinnedTick !== null) {
+            return;
+          }
+          const incoming = message.snapshot;
+          const layers = { ...(latest?.layers ?? {}), ...incoming.layers };
+          const completed: Snapshot = { ...incoming, layers };
+          latestInspection = message.inspection ?? null;
+          previous = completed;
+          latest = completed;
+          pinnedTick = completed.tick;
+          (globalThis as { __ftdCaptureTick?: number }).__ftdCaptureTick = pinnedTick;
+          worker.postMessage({ kind: 'set_speed', index: 0 });
+          notify();
           return;
         }
         const incoming = message.snapshot;
         const layers = { ...(latest?.layers ?? {}), ...incoming.layers };
         const completed: Snapshot = { ...incoming, layers };
+        for (const e of incoming.events) {
+          eventSeq += 1;
+          eventLog.push({ seq: eventSeq, type: e.type, payload: e.payload });
+        }
+        if (eventLog.length > EVENT_LOG_CAP) {
+          eventLog.splice(0, eventLog.length - EVENT_LOG_CAP);
+        }
         latestInspection = message.inspection ?? null;
-        previous = completed;
+        previous = latest;
         latest = completed;
-        pinnedTick = completed.tick;
-        (globalThis as { __ftdCaptureTick?: number }).__ftdCaptureTick = pinnedTick;
-        worker.postMessage({ kind: 'set_speed', index: 0 });
+        const now = performance.now();
+        intervalMs = receivedAt === 0 ? 0 : now - receivedAt;
+        receivedAt = now;
         notify();
         return;
       }
-      const incoming = message.snapshot;
-      const layers = { ...(latest?.layers ?? {}), ...incoming.layers };
-      const completed: Snapshot = { ...incoming, layers };
-      for (const e of incoming.events) {
-        eventSeq += 1;
-        eventLog.push({ seq: eventSeq, type: e.type, payload: e.payload });
+      if (message.kind === 'stats') {
+        const stats =
+          pinnedTick !== null
+            ? { ...message.stats, tick: pinnedTick, tickRate: 0, paused: true }
+            : message.stats;
+        useRuntimeStore.getState().setStats(stats);
+        return;
       }
-      if (eventLog.length > EVENT_LOG_CAP) {
-        eventLog.splice(0, eventLog.length - EVENT_LOG_CAP);
-      }
-      latestInspection = message.inspection ?? null;
-      previous = latest;
-      latest = completed;
-      const now = performance.now();
-      intervalMs = receivedAt === 0 ? 0 : now - receivedAt;
-      receivedAt = now;
-      notify();
-      return;
-    }
-    if (message.kind === 'stats') {
-      const stats =
-        pinnedTick !== null
-          ? { ...message.stats, tick: pinnedTick, tickRate: 0, paused: true }
-          : message.stats;
-      useRuntimeStore.getState().setStats(stats);
-      return;
-    }
-    report(message.message);
-  });
+      report(message.message);
+    });
+  };
+
+  attachWorker(typeof workerOrFactory === 'function' ? workerOrFactory() : workerOrFactory);
 
   return {
     start(setup: MatchSetup): void {
-      worker.postMessage({ kind: 'start', setup });
+      activeWorker.postMessage({ kind: 'start', setup });
     },
     restart(setup: MatchSetup): void {
       previous = null;
@@ -154,23 +174,31 @@ export function createSimClient(worker: WorkerLike): SimClient {
       latestInspection = null;
       eventSeq = 0;
       eventLog.length = 0;
-      worker.postMessage({ kind: 'restart', setup });
+      if (hardFailed && typeof workerOrFactory === 'function') {
+        activeWorker.terminate?.();
+        hardFailed = false;
+        useRuntimeStore.getState().reset();
+        attachWorker(workerOrFactory());
+        activeWorker.postMessage({ kind: 'start', setup });
+      } else {
+        activeWorker.postMessage({ kind: 'restart', setup });
+      }
       notify();
     },
     submit(command: { type: string; payload: unknown }): void {
-      worker.postMessage({ kind: 'command', command });
+      activeWorker.postMessage({ kind: 'command', command });
     },
     setSpeedIndex(index: number): void {
-      worker.postMessage({ kind: 'set_speed', index });
+      activeWorker.postMessage({ kind: 'set_speed', index });
     },
     togglePause(): void {
-      worker.postMessage({ kind: 'toggle_pause' });
+      activeWorker.postMessage({ kind: 'toggle_pause' });
     },
     snapshots(): SnapshotPair {
       return { previous, latest, receivedAt, intervalMs };
     },
     inspect(handle: EntityHandle | null): void {
-      worker.postMessage({ kind: 'inspect', handle });
+      activeWorker.postMessage({ kind: 'inspect', handle });
     },
     inspection(): Inspection | null {
       return latestInspection;

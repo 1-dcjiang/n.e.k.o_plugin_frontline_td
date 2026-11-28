@@ -64,18 +64,24 @@ export function createSimModules(
   starts: readonly FactionStart[],
   options: SimModulesOptions = {},
 ): SimModulesResult {
-  // Module order matters: terrain must install before pathing so that on
-  // restore terrain's blocked overlay loads first — pathing's load rebuilds
-  // all class graphs against it. Pathing invalidates on runtime changes.
+  // JS instantiation order below only wires injected APIs/callbacks before
+  // createSimulation() runs; actual tick ordering comes from PHASES
+  // (kernel/phases.ts) across phases and from the returned `modules[]`
+  // registration order within shared phases, onStart, and state restore.
+
+  // Must register before pathing in `modules[]`: on restore, terrain's
+  // blocked overlay loads before pathing.load resets derived caches.
+  // Pathing invalidates on runtime changes via terrain.api.onBlockedChange.
   const terrain = createTerrainModule(map.grid, db.surfaces.list);
   const pathing = createPathingModule(terrain.api, db.movementClasses.list.length);
   terrain.api.onBlockedChange((cells) => {
     pathing.api.invalidateCells(cells);
   });
   const movement = createMovementModule(terrain.api, pathing.api);
-  // Logistics installs before construction: construction only needs its
-  // public queries and structureParts at install time. healthBp comes
-  // from combat's healthFraction (logistics must not import combat).
+  // Instantiated before construction only to pass its API reference (and
+  // structureParts) into construction; their systems run in distinct PHASES
+  // ('logistics' vs 'construction'), independent of modules[] order.
+  // healthBp comes from combat's healthFraction (logistics must not import combat).
   const logistics = createLogisticsModule(db, terrain.api, {
     starts,
     healthBp: healthFraction,
@@ -83,12 +89,10 @@ export function createSimModules(
   terrain.api.onBlockedChange((cells, blocked) => {
     logistics.blockersChanged(cells, blocked);
   });
-  // Construction installs before units so start structures block their
-  // footprints (setBlocked is immediate) before units' onStart spiral
-  // spawns movers around them.
-  // Vision is created before the modules it filters (they take its
-  // query as an injected option at install time); its module registers
-  // last so the recompute runs after capture inside capture_fog.
+  // Instantiated before construction, units, capture, and squads only to
+  // inject vision.api.visible at creation time; vision.module registers
+  // last in `modules[]` so vision.recompute runs after capture.progress
+  // within 'capture_fog'.
   const omniscient = new Set<number>();
   for (const [f, mode] of options.vision ?? []) {
     if (mode === 'omniscient') {
@@ -96,6 +100,9 @@ export function createSimModules(
     }
   }
   const vision = createVisionModule(db, map.grid, { omniscient });
+  // Must register before units in `modules[]`: construction.onStart blocks
+  // initial structure footprints immediately so units.onStart spiral-spawns
+  // movers around them.
   const construction = createConstructionModule(db, terrain.api, logistics, {
     structureParts: [
       structureParts,
@@ -122,13 +129,10 @@ export function createSimModules(
     },
   );
   const production = createProductionModule(db);
-  // Combat installs last: within a phase systems run in module
-  // registration order, and the order is load-bearing — moving combat
-  // earlier changes the match hash because the cleanup systems that read
-  // combat.died (movement's goal release, construction's footprint free,
-  // which itself despawns emptied structures) enqueue their structural
-  // ops before combat's mass despawn. Despawn order sets the entity
-  // free-list, which sets which ids later spawns reuse.
+  // Must register after movement and construction in `modules[]`: within
+  // 'cleanup', movement.release_dead and construction.free_dead read
+  // combat.died and enqueue their structural ops before combat.despawn's
+  // mass despawn (despawn order sets the entity free-list and future IDs).
   const combat = createCombatModule();
   const capture = createCaptureModule(db, { visible: vision.api.visible });
   // Squads read combat's public queries, logistics coverage and pathing;
@@ -144,6 +148,12 @@ export function createSimModules(
   });
   return {
     logistics,
+    // Why Not declarative `after:` constraints: keeping the flat 11-module
+    // `modules[]` array alongside explicit assertions in `sim-order.test.ts`
+    // makes all four registration-order invariants (terrain -> pathing state
+    // load, construction -> units onStart, movement/construction -> combat in
+    // cleanup, capture -> vision in capture_fog) statically auditable without
+    // introducing a topological-sort framework into the kernel.
     modules: [
       terrain.module,
       pathing.module,

@@ -22,6 +22,7 @@ import {
   qMax,
   travelCost,
   treePath,
+  type BudgetTree,
 } from './alloc';
 import {
   CARGO_SLOTS,
@@ -30,7 +31,7 @@ import {
   EnergyLowModifier,
   CargoStore,
 } from './components';
-import type { LogisticsEnv } from './env';
+import type { Attach, FactionState, LogisticsEnv } from './env';
 import { interceptReductions } from './intercept';
 import {
   chargeLastMile,
@@ -41,24 +42,13 @@ import {
   newFlow,
   rankDemands,
   utilization,
+  type DirFlow,
 } from './flow';
-import { sget, sset } from './slots';
+import { sget, sset, type CargoView } from './slots';
+import type { FactionTopo } from './topology';
 
-export function runCycle(env: LogisticsEnv, ctx: SystemContext, faction: number): void {
-  const { cfg, dirt, energyIdx, healthBp, cargoW, lowW, emptyW } = env;
-  const topo = env.topos.get(faction);
-  const state = env.stateOf(faction);
-  state.unmet.fill(0);
-  state.unmetExport.fill(0);
-  if (topo === undefined) {
-    return;
-  }
-  const store = ctx.write(cargoW);
+function applySlotRates(ctx: SystemContext, store: CargoView, faction: number, tick: number): void {
   const fac = ctx.read(Faction);
-  const pos = ctx.read(Position);
-  const tick = ctx.tick;
-
-  // --- rates apply once per cycle, before allocation ---
   for (const id of ctx.query([CargoStore, Faction])) {
     if ((fac.id[id] ?? 0) !== faction) {
       continue;
@@ -79,35 +69,89 @@ export function runCycle(env: LogisticsEnv, ctx: SystemContext, faction: number)
       }
     }
   }
+}
 
-  // --- per-node budgets (outbound and inbound are independent) ---
-  const eff = topo.nodes.map((n) =>
-    effectiveVehicles(n.vehicles, healthBp(ctx, n.id as EntityId), cfg.hpBandsBp),
-  );
-  const fullB = eff.map((v) => v * cfg.vehicleTravelPerCycle);
-  const outF = newFlow(fullB, topo.links.length);
-  const inF = newFlow(fullB, topo.links.length);
-  // Full-graph tree: reachability, bottleneck paths, link-payer direction.
-  const full = fullTree(topo);
-  // Corridor interception: per-link quota reduction in bp this cycle.
-  const red = interceptReductions(env, ctx, topo, faction as FactionId);
-  // Per-link, per-direction volume caps (full payer budget x the
-  // interception factor). The cap limits the cycle's total carried
-  // volume, not each individual allocation — otherwise many small
-  // demands would drain the payer budget at a geometric discount.
-  const capOut = topo.links.map((l, i) => {
-    const payer = (full.dist[l.a] ?? INF) <= (full.dist[l.b] ?? INF) ? l.a : l.b;
+// Per-link, per-direction volume caps (full payer budget x the
+// interception factor). The cap limits the cycle's total carried
+// volume, not each individual allocation — otherwise many small
+// demands would drain the payer budget at a geometric discount.
+function linkVolumeCaps(
+  topo: FactionTopo,
+  full: BudgetTree,
+  fullB: readonly number[],
+  red: readonly number[],
+  vehicleLoadMilli: number,
+  inbound: boolean,
+): number[] {
+  return topo.links.map((l, i) => {
+    const nearerIsA = (full.dist[l.a] ?? INF) <= (full.dist[l.b] ?? INF);
+    const payer = inbound ? (nearerIsA ? l.b : l.a) : nearerIsA ? l.a : l.b;
     const factor = Math.max(0, 10000 - (red[i] ?? 0));
-    return floorDiv(qMax(fullB[payer] ?? 0, l.cost, cfg.vehicleLoadMilli, l.m) * factor, 10000);
+    return floorDiv(qMax(fullB[payer] ?? 0, l.cost, vehicleLoadMilli, l.m) * factor, 10000);
   });
-  const capIn = topo.links.map((l, i) => {
-    const payer = (full.dist[l.a] ?? INF) <= (full.dist[l.b] ?? INF) ? l.b : l.a;
-    const factor = Math.max(0, 10000 - (red[i] ?? 0));
-    return floorDiv(qMax(fullB[payer] ?? 0, l.cost, cfg.vehicleLoadMilli, l.m) * factor, 10000);
-  });
+}
 
-  // --- outbound demands ---
-  const demands = collectDemands(ctx, store, faction, tick);
+function pathAllocationCap(
+  topo: FactionTopo,
+  flow: DirFlow,
+  capDir: readonly number[],
+  path: readonly { payer: number; link: number }[],
+  attach: Attach,
+  vehicleLoadMilli: number,
+  dirt: number,
+): { capQ: number; bneck: number } {
+  let capQ = INF;
+  let bneck = attach.node;
+  for (const { payer, link } of path) {
+    const l = topo.links[link];
+    if (l === undefined) {
+      continue;
+    }
+    // Cap this allocation at the payer's remaining budget share AND
+    // the link's remaining intercepted volume for the cycle.
+    const linkLeft = Math.max(0, (capDir[link] ?? 0) - (flow.vol[link] ?? 0));
+    const qm = Math.min(qMax(flow.budgets[payer] ?? 0, l.cost, vehicleLoadMilli, l.m), linkLeft);
+    if (qm < capQ) {
+      capQ = qm;
+      bneck = payer;
+    }
+  }
+  if (attach.lastMile > 0) {
+    const qm = qMax(flow.budgets[attach.node] ?? 0, attach.lastMile, vehicleLoadMilli, dirt);
+    if (qm < capQ) {
+      capQ = qm;
+      bneck = attach.node;
+    }
+  }
+  return { capQ, bneck };
+}
+
+// Why Not merge outbound & inbound:
+// Outbound demands and inbound exports differ structurally beyond direction:
+// 1. Outbound is gated by warehouse stock (`state.stock`), falls back to the
+//    attached node's `CARGO_RESERVE` slots via last-mile delivery, tracks
+//    shortages in `state.unmet`, and clears `store.bottleneck[id]` on success.
+// 2. Inbound ships unbounded into warehouse stock (`state.stock += q`), uses
+//    reversed payer direction (`inbound = true`), has no reserve fallback,
+//    and tallies failures in `state.unmetExport` (leaving `store.bottleneck`
+//    untouched when unmet === UNMET_NONE).
+// Keeping two dedicated loops avoids boolean-flag tangles while sharing
+// `pathAllocationCap` for the genuinely isomorphic path/budget cap math.
+function allocateOutbound(
+  env: LogisticsEnv,
+  ctx: SystemContext,
+  store: CargoView,
+  topo: FactionTopo,
+  state: FactionState,
+  full: BudgetTree,
+  fullB: readonly number[],
+  outF: DirFlow,
+  capOut: readonly number[],
+  faction: number,
+): void {
+  const { cfg, dirt } = env;
+  const pos = ctx.read(Position);
+  const demands = collectDemands(ctx, store, faction, ctx.tick);
   rankDemands(demands, state.priorities);
 
   for (const d of demands) {
@@ -144,37 +188,15 @@ export function runCycle(env: LogisticsEnv, ctx: SystemContext, faction: number)
         unmet = UNMET_DISCONNECTED;
         break;
       }
-      let capQ = INF;
-      let bneck = attach.node;
-      for (const { payer, link } of path) {
-        const l = topo.links[link];
-        if (l === undefined) {
-          continue;
-        }
-        // Cap this allocation at the payer's remaining budget share AND
-        // the link's remaining intercepted volume for the cycle.
-        const linkLeft = Math.max(0, (capOut[link] ?? 0) - (outF.vol[link] ?? 0));
-        const qm = Math.min(
-          qMax(outF.budgets[payer] ?? 0, l.cost, cfg.vehicleLoadMilli, l.m),
-          linkLeft,
-        );
-        if (qm < capQ) {
-          capQ = qm;
-          bneck = payer;
-        }
-      }
-      if (attach.lastMile > 0) {
-        const qm = qMax(
-          outF.budgets[attach.node] ?? 0,
-          attach.lastMile,
-          cfg.vehicleLoadMilli,
-          dirt,
-        );
-        if (qm < capQ) {
-          capQ = qm;
-          bneck = attach.node;
-        }
-      }
+      const { capQ, bneck } = pathAllocationCap(
+        topo,
+        outF,
+        capOut,
+        path,
+        attach,
+        cfg.vehicleLoadMilli,
+        dirt,
+      );
       const q = Math.min(need, capQ, state.stock[d.cargo] ?? 0);
       if (q <= 0) {
         unmet = UNMET_NO_CAPACITY;
@@ -251,8 +273,22 @@ export function runCycle(env: LogisticsEnv, ctx: SystemContext, faction: number)
       sset(store, 'unmet', d.slot, d.id, UNMET_NONE);
     }
   }
+}
 
-  // --- inbound: export buffers ship home over the same network ---
+function allocateInbound(
+  env: LogisticsEnv,
+  ctx: SystemContext,
+  store: CargoView,
+  topo: FactionTopo,
+  state: FactionState,
+  full: BudgetTree,
+  fullB: readonly number[],
+  inF: DirFlow,
+  capIn: readonly number[],
+  faction: number,
+): void {
+  const { cfg, dirt } = env;
+  const pos = ctx.read(Position);
   for (const e of collectExports(ctx, store, faction)) {
     // Export slots get the same unmet reasons as demands so the client
     // can show "cannot ship home"; counted separately in unmetExport.
@@ -282,32 +318,15 @@ export function runCycle(env: LogisticsEnv, ctx: SystemContext, faction: number)
         fail(UNMET_DISCONNECTED, attach.node);
         break;
       }
-      let capQ = INF;
-      let bneck = attach.node;
-      for (const { payer, link } of path) {
-        const l = topo.links[link];
-        if (l === undefined) {
-          continue;
-        }
-        // See the outbound loop: payer-budget share AND remaining
-        // intercepted link volume cap the allocation.
-        const linkLeft = Math.max(0, (capIn[link] ?? 0) - (inF.vol[link] ?? 0));
-        const qm = Math.min(
-          qMax(inF.budgets[payer] ?? 0, l.cost, cfg.vehicleLoadMilli, l.m),
-          linkLeft,
-        );
-        if (qm < capQ) {
-          capQ = qm;
-          bneck = payer;
-        }
-      }
-      if (attach.lastMile > 0) {
-        const qm = qMax(inF.budgets[attach.node] ?? 0, attach.lastMile, cfg.vehicleLoadMilli, dirt);
-        if (qm < capQ) {
-          capQ = qm;
-          bneck = attach.node;
-        }
-      }
+      const { capQ, bneck } = pathAllocationCap(
+        topo,
+        inF,
+        capIn,
+        path,
+        attach,
+        cfg.vehicleLoadMilli,
+        dirt,
+      );
       const q = Math.min(sget(store, 'amt', e.slot, e.id), capQ);
       if (q <= 0) {
         fail(UNMET_NO_CAPACITY, bneck);
@@ -337,45 +356,85 @@ export function runCycle(env: LogisticsEnv, ctx: SystemContext, faction: number)
       state.unmetExport[unmet] = (state.unmetExport[unmet] ?? 0) + 1;
     }
   }
+}
 
-  // --- supply-state modifiers on movers with an energy slot ---
-  if (energyIdx >= 0) {
-    for (const id of ctx.query([CargoStore, Mover, Faction])) {
-      if ((fac.id[id] ?? 0) !== faction) {
-        continue;
-      }
-      let eSlot = -1;
-      for (let i = 0; i < CARGO_SLOTS; i++) {
-        if (sget(store, 'cargo', i, id) === energyIdx) {
-          eSlot = i;
-          break;
-        }
-      }
-      if (eSlot < 0) {
-        continue;
-      }
-      const amt = sget(store, 'amt', eSlot, id);
-      const cap = sget(store, 'cap', eSlot, id);
-      const handle = ctx.handleOf(id as EntityId);
-      if (handle === null) {
-        continue;
-      }
-      const low = amt < floorDiv(cap * cfg.lowThresholdBp, 10000);
-      const empty = amt === 0;
-      if (empty && !ctx.has(EnergyEmptyModifier, id as EntityId)) {
-        ctx.addComponent(emptyW, handle, { value: -10000 });
-      } else if (!empty && ctx.has(EnergyEmptyModifier, id as EntityId)) {
-        ctx.removeComponent(emptyW, handle);
-      }
-      if (!empty && low && !ctx.has(EnergyLowModifier, id as EntityId)) {
-        ctx.addComponent(lowW, handle, { value: cfg.lowSpeedBp });
-      } else if ((empty || !low) && ctx.has(EnergyLowModifier, id as EntityId)) {
-        ctx.removeComponent(lowW, handle);
+function syncMoverEnergyModifiers(
+  env: LogisticsEnv,
+  ctx: SystemContext,
+  store: CargoView,
+  faction: number,
+): void {
+  const { cfg, energyIdx, lowW, emptyW } = env;
+  if (energyIdx < 0) {
+    return;
+  }
+  const fac = ctx.read(Faction);
+  for (const id of ctx.query([CargoStore, Mover, Faction])) {
+    if ((fac.id[id] ?? 0) !== faction) {
+      continue;
+    }
+    let eSlot = -1;
+    for (let i = 0; i < CARGO_SLOTS; i++) {
+      if (sget(store, 'cargo', i, id) === energyIdx) {
+        eSlot = i;
+        break;
       }
     }
+    if (eSlot < 0) {
+      continue;
+    }
+    const amt = sget(store, 'amt', eSlot, id);
+    const cap = sget(store, 'cap', eSlot, id);
+    const handle = ctx.handleOf(id as EntityId);
+    if (handle === null) {
+      continue;
+    }
+    const low = amt < floorDiv(cap * cfg.lowThresholdBp, 10000);
+    const empty = amt === 0;
+    if (empty && !ctx.has(EnergyEmptyModifier, id as EntityId)) {
+      ctx.addComponent(emptyW, handle, { value: -10000 });
+    } else if (!empty && ctx.has(EnergyEmptyModifier, id as EntityId)) {
+      ctx.removeComponent(emptyW, handle);
+    }
+    if (!empty && low && !ctx.has(EnergyLowModifier, id as EntityId)) {
+      ctx.addComponent(lowW, handle, { value: cfg.lowSpeedBp });
+    } else if ((empty || !low) && ctx.has(EnergyLowModifier, id as EntityId)) {
+      ctx.removeComponent(lowW, handle);
+    }
   }
+}
 
-  // --- link utilization bookkeeping ---
+export function runCycle(env: LogisticsEnv, ctx: SystemContext, faction: number): void {
+  const { cfg, healthBp, cargoW } = env;
+  const topo = env.topos.get(faction);
+  const state = env.stateOf(faction);
+  state.unmet.fill(0);
+  state.unmetExport.fill(0);
+  if (topo === undefined) {
+    return;
+  }
+  const store = ctx.write(cargoW);
+  applySlotRates(ctx, store, faction, ctx.tick);
+
+  // Per-node budgets (outbound and inbound are independent).
+  const eff = topo.nodes.map((n) =>
+    effectiveVehicles(n.vehicles, healthBp(ctx, n.id as EntityId), cfg.hpBandsBp),
+  );
+  const fullB = eff.map((v) => v * cfg.vehicleTravelPerCycle);
+  const outF = newFlow(fullB, topo.links.length);
+  const inF = newFlow(fullB, topo.links.length);
+  // Full-graph tree: reachability, bottleneck paths, link-payer direction.
+  const full = fullTree(topo);
+  // Corridor interception: per-link quota reduction in bp this cycle.
+  const red = interceptReductions(env, ctx, topo, faction as FactionId);
+  const capOut = linkVolumeCaps(topo, full, fullB, red, cfg.vehicleLoadMilli, false);
+  const capIn = linkVolumeCaps(topo, full, fullB, red, cfg.vehicleLoadMilli, true);
+
+  allocateOutbound(env, ctx, store, topo, state, full, fullB, outF, capOut, faction);
+  allocateInbound(env, ctx, store, topo, state, full, fullB, inF, capIn, faction);
+  syncMoverEnergyModifiers(env, ctx, store, faction);
+
+  // Link utilization bookkeeping.
   const outU = utilization(outF, topo, full, fullB, false);
   const inU = utilization(inF, topo, full, fullB, true);
   state.outBp = outU.bp;

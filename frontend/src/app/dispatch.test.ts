@@ -426,4 +426,16 @@ describe('intent router', () => {
     expect(client.submitted).toHaveLength(1);
     expect(client.submitted[0]?.type).toBe(ActivateCommand.type);
   });
+
+  it('runtime.restart invokes optional onRestart callback', () => {
+    const onRestart = vi.fn();
+    const withCb = createIntentRouter({ client: fakeClient(null), db, onRestart });
+    withCb.dispatch({ kind: 'runtime.restart' });
+    expect(onRestart).toHaveBeenCalledTimes(1);
+
+    const withoutCb = createIntentRouter({ client: fakeClient(null), db });
+    expect(() => {
+      withoutCb.dispatch({ kind: 'runtime.restart' });
+    }).not.toThrow();
+  });
 });

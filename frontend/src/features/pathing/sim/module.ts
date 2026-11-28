@@ -84,6 +84,9 @@ const STAGE2_CARD_OK = 2;
 const STAGE1_QUAD_DONE = 4;
 const STAGE2_CARD_DONE = 8;
 
+// Why Not `?? 0`: under `noUncheckedIndexedAccess`, bounds-checked TypedArray
+// reads in Eikonal/gradient hot loops use compile-time `as number` erasure
+// to avoid redundant nullish branches (sparse JS arrays like `freeIds.shift()` still use `??`).
 function quadPassableBothWays(sc: SlotCache, x00: number, y00: number): boolean {
   const w = sc.width;
   const i00 = y00 * w + x00;
@@ -515,6 +518,9 @@ export function createPathingModule(
       return smoothScratch;
     },
 
+    // Why Not local wavefront patching: upwind Eikonal distance fields are global
+    // monotone wavefronts where one blocker toggle can reroute distant paths;
+    // recycling pooled fields + resumable lazy `expandUntil` keeps determinism intact.
     invalidateCells(cells) {
       for (const sc of slotCaches) {
         sc?.invalidate(cells);

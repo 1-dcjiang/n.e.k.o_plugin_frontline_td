@@ -44,10 +44,10 @@ function shotDistance(
 }
 
 export interface CombatModule extends SimModule {
-  // Nearest hostile (relation table) Targetable + InWorld entity id
-  // within `radius` of (x, y), ties by entity id. Reads the bucket grid
-  // built by the last combat_intent run — called from `orders` that is
-  // the previous tick's grid (one phase stale).
+  // Nearest hostile (relation table) Health + Targetable + InWorld + Faction
+  // entity id within `radius` of (x, y), ties by entity id. Lazily rebuilds the
+  // bucket grid on the first pre-movement query each tick, and combat_intent
+  // unconditionally refreshes it after movement, eliminating cross-tick staleness.
   nearestHostile(
     ctx: SystemContext,
     faction: FactionId,
@@ -60,57 +60,94 @@ export interface CombatModule extends SimModule {
   weaponRange(ctx: SystemContext, id: EntityId): number;
   // True when a hostile targetable is in fire range of the entity's
   // weapon — the same test the fire system uses (weapon range minus
-  // the target's hit radius). Same bucket-grid staleness as
-  // nearestHostile when called from `orders`.
+  // the target's hit radius). Shares phase-fresh bucket rebuilding with
+  // nearestHostile.
   inWeaponReach(ctx: SystemContext, id: EntityId): boolean;
 }
 
 export function createCombatModule(): CombatModule {
   // Target bucket grid, reused every tick (lists are emptied in place).
   const buckets = new Map<number, number[]>();
+  let builtTick = -1;
+
+  function rebuildBuckets(ctx: SystemContext): void {
+    const pos = ctx.read(Position);
+    for (const list of buckets.values()) {
+      list.length = 0;
+    }
+    const targets = ctx.query([Health, Targetable, Position, InWorld, Faction]);
+    for (const id of targets) {
+      const key =
+        Math.floor((pos.y[id] ?? 0) / BUCKET) * 65536 + Math.floor((pos.x[id] ?? 0) / BUCKET);
+      const list = buckets.get(key);
+      if (list === undefined) {
+        buckets.set(key, [id]);
+      } else {
+        list.push(id);
+      }
+    }
+  }
+
+  function findNearestHostile(
+    ctx: SystemContext,
+    faction: FactionId,
+    x: number,
+    y: number,
+    radius: number,
+    excludeId: number,
+    filter?: (id: EntityId) => boolean,
+  ): EntityId | null {
+    const pos = ctx.read(Position);
+    const fac = ctx.read(Faction);
+    const tar = ctx.read(Targetable);
+    const bx = Math.floor(x / BUCKET);
+    const by = Math.floor(y / BUCKET);
+    const reach = Math.ceil(radius / BUCKET) + 1;
+    let best: EntityId | null = null;
+    let bestD = Infinity;
+    for (let gy = by - reach; gy <= by + reach; gy++) {
+      for (let gx = bx - reach; gx <= bx + reach; gx++) {
+        for (const t of buckets.get(gy * 65536 + gx) ?? []) {
+          const tid = t as EntityId;
+          // Re-validate component membership before touching fields (ADR 0040):
+          // entities may be modified or despawned between phase rebuilds.
+          if (
+            t === excludeId ||
+            !ctx.has(Health, tid) ||
+            !ctx.has(Targetable, tid) ||
+            !ctx.has(InWorld, tid) ||
+            !ctx.has(Faction, tid)
+          ) {
+            continue;
+          }
+          if (!ctx.isHostile(faction, (fac.id[t] ?? 0) as FactionId)) {
+            continue;
+          }
+          if (filter !== undefined && !filter(tid)) {
+            continue;
+          }
+          const dx = (pos.x[t] ?? 0) - x;
+          const dy = (pos.y[t] ?? 0) - y;
+          const d = Math.sqrt(dx * dx + dy * dy) - (tar.radius[t] ?? 0);
+          if (d <= radius && (d < bestD || (d === bestD && (best === null || t < best)))) {
+            bestD = d;
+            best = tid;
+          }
+        }
+      }
+    }
+    return best;
+  }
 
   return {
     id: 'frontline_td:combat',
 
     nearestHostile(ctx, faction, x, y, radius, filter) {
-      const pos = ctx.read(Position);
-      const fac = ctx.read(Faction);
-      const tar = ctx.read(Targetable);
-      const bx = Math.floor(x / BUCKET);
-      const by = Math.floor(y / BUCKET);
-      const reach = Math.ceil(radius / BUCKET) + 1;
-      let best: EntityId | null = null;
-      let bestD = Infinity;
-      for (let gy = by - reach; gy <= by + reach; gy++) {
-        for (let gx = bx - reach; gx <= bx + reach; gx++) {
-          for (const t of buckets.get(gy * 65536 + gx) ?? []) {
-            // Buckets are rebuilt once per tick inside fire — entries
-            // read outside that system may be despawned or recycled
-            // (ADR 0040), so re-validate before touching fields.
-            if (
-              !ctx.has(Targetable, t as EntityId) ||
-              !ctx.has(InWorld, t as EntityId) ||
-              !ctx.has(Faction, t as EntityId)
-            ) {
-              continue;
-            }
-            if (!ctx.isHostile(faction, (fac.id[t] ?? 0) as FactionId)) {
-              continue;
-            }
-            if (filter !== undefined && !filter(t as EntityId)) {
-              continue;
-            }
-            const dx = (pos.x[t] ?? 0) - x;
-            const dy = (pos.y[t] ?? 0) - y;
-            const d = Math.sqrt(dx * dx + dy * dy) - (tar.radius[t] ?? 0);
-            if (d <= radius && (d < bestD || (d === bestD && (best === null || t < best)))) {
-              bestD = d;
-              best = t as EntityId;
-            }
-          }
-        }
+      if (builtTick !== ctx.tick) {
+        rebuildBuckets(ctx);
+        builtTick = ctx.tick;
       }
-      return best;
+      return findNearestHostile(ctx, faction, x, y, radius, -1, filter);
     },
 
     weaponRange(ctx, id) {
@@ -149,26 +186,13 @@ export function createCombatModule(): CombatModule {
         phase: 'combat_intent',
         emits: [DamageIntent, ConsumeIntent, CombatShot],
         run(ctx) {
+          // Unconditionally rebuild after movement so firing uses fresh positions.
+          rebuildBuckets(ctx);
+          builtTick = ctx.tick;
           const pos = ctx.read(Position);
           const fac = ctx.read(Faction);
           const tar = ctx.read(Targetable);
           const store = ctx.read(CargoStore);
-          // Bucket hostile candidates by cell. The map and its lists are
-          // reused across ticks (emptied, never reallocated).
-          for (const list of buckets.values()) {
-            list.length = 0;
-          }
-          const targets = ctx.query([Health, Targetable, Position, InWorld, Faction]);
-          for (const id of targets) {
-            const key =
-              Math.floor((pos.y[id] ?? 0) / BUCKET) * 65536 + Math.floor((pos.x[id] ?? 0) / BUCKET);
-            const list = buckets.get(key);
-            if (list === undefined) {
-              buckets.set(key, [id]);
-            } else {
-              list.push(id);
-            }
-          }
           const weapons = ctx.write(weaponW);
           const wp = ctx.read(Weapon);
           for (const id of ctx.query([Weapon, Position, Faction, InWorld], OPERATIONAL_EXCLUDE)) {
@@ -192,27 +216,14 @@ export function createCombatModule(): CombatModule {
               target = null;
             }
             if (target === null) {
-              // Nearest hostile in range; ties by entity id.
-              const bx = Math.floor((pos.x[id] ?? 0) / BUCKET);
-              const by = Math.floor((pos.y[id] ?? 0) / BUCKET);
-              const reach = Math.ceil(range / BUCKET) + 1;
-              let best: number | null = null;
-              let bestD = Infinity;
-              for (let gy = by - reach; gy <= by + reach; gy++) {
-                for (let gx = bx - reach; gx <= bx + reach; gx++) {
-                  for (const t of buckets.get(gy * 65536 + gx) ?? []) {
-                    if (t === id || !ctx.isHostile(shooterFaction, (fac.id[t] ?? 0) as FactionId)) {
-                      continue;
-                    }
-                    const d = shotDistance(pos, id, t, tar.radius[t] ?? 0);
-                    if (d <= range && (d < bestD || (d === bestD && (best === null || t < best)))) {
-                      bestD = d;
-                      best = t;
-                    }
-                  }
-                }
-              }
-              target = best as EntityId | null;
+              target = findNearestHostile(
+                ctx,
+                shooterFaction,
+                pos.x[id] ?? 0,
+                pos.y[id] ?? 0,
+                range,
+                id,
+              );
             }
             weapons.target[id] = target === null ? 0 : Number(ctx.handleOf(target));
             if (target === null) {

@@ -1,3 +1,4 @@
+import { ActionButton } from './ActionButton';
 import styles from './ToastStack.module.css';
 import { cx } from './cx';
 
@@ -11,11 +12,15 @@ export function ToastStack({
   workerError,
   errorPrefix,
   items,
+  restartLabel,
+  onRestart,
   className,
 }: {
   workerError: string | null;
   errorPrefix: string;
   items: readonly ToastItem[];
+  restartLabel?: string | undefined;
+  onRestart?: (() => void) | undefined;
   className?: string | undefined;
 }) {
   if (workerError === null && items.length === 0) {
@@ -26,7 +31,12 @@ export function ToastStack({
     <div className={cx(styles['stack'], className)} aria-live="polite">
       {workerError !== null && (
         <div role="alert" className={cx(styles['item'], styles['workerAlert'])}>
-          {`${errorPrefix} ${workerError}`}
+          <span className={styles['workerMessage']}>{`${errorPrefix} ${workerError}`}</span>
+          {onRestart !== undefined && restartLabel !== undefined && (
+            <ActionButton size="sm" variant="danger" onClick={onRestart}>
+              {restartLabel}
+            </ActionButton>
+          )}
         </div>
       )}
       {items.map((item) => (

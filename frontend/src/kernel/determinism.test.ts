@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { handleId } from '../core/index';
+import { handleId, hashCanonical } from '../core/index';
 import type { CommandEnvelope, EntityHandle } from '../core/index';
-import { restoreSimulation } from './simulation';
-import { createSimulation } from './simulation';
+import { createBuilder, finalizeBuilder } from './builder';
+import { createContext } from './context';
+import { createInternals, CONTROLLER_STREAM_ID } from './internals';
+import { defineGridLayer } from './layers';
+import { restoreState, serializeState } from './serialize';
+import { createSimulation, restoreSimulation } from './simulation';
 import { runScenario } from './scenario';
-import type { SimConfig } from './types';
-import { CONTROLLER_STREAM_ID } from './internals';
+import type { SimConfig, SimModule } from './types';
 import { baseConfig, F1, F2 } from './testing/helpers';
 import {
   createExerciseController,
@@ -114,5 +117,84 @@ describe('determinism (architecture §10)', () => {
     // save/restore path actually exercised index reconstruction.
     const rawIds = sinkA.spawnedIds.map((h) => handleId(h as EntityHandle));
     expect(new Set(rawIds).size).toBeLessThan(rawIds.length);
+  });
+
+  it('save at tick 0, restore, and step reproduces uninterrupted run', () => {
+    const simA = createSimulation(scenarioConfig(), [createExerciseModule()]);
+    const save0 = simA.serialize();
+    const simB = restoreSimulation(scenarioConfig(), [createExerciseModule()], save0);
+
+    expect(simB.tick).toBe(0);
+    expect(simB.snapshot(F1).tick).toBe(0);
+    expect(simB.hash()).toBe(simA.hash());
+
+    simA.step();
+    simB.step();
+    expect(simB.tick).toBe(1);
+    expect(simB.hash()).toBe(simA.hash());
+  });
+
+  it('1-tick post-restore hash() matches when module state load() writes a grid layer', () => {
+    const MirrorLayer = defineGridLayer('frontline_td:test.mirror_layer', 'u8', {
+      perFaction: false,
+    });
+    const makeLayerModule = (): SimModule => {
+      let mirrored = 0;
+      return {
+        id: 'frontline_td:test.mirror_mod',
+        install(builder) {
+          const writer = builder.claimLayerWriter(MirrorLayer);
+          builder.system({
+            id: 'frontline_td:test.mirror_sys',
+            phase: 'capture_fog',
+            run(ctx) {
+              if (ctx.tick === 0) {
+                mirrored = 7;
+                ctx.writeLayer(writer)[0] = mirrored;
+              }
+            },
+          });
+          builder.state('frontline_td:test.mirror_mod', {
+            save: () => ({ mirrored }),
+            load: (data) => {
+              mirrored = (data as { mirrored: number }).mirrored;
+            },
+          });
+        },
+      };
+    };
+
+    const cfg = baseConfig({ grid: { width: 4, height: 4 }, controllers: [] });
+    const simA = createSimulation(cfg, [makeLayerModule()]);
+    simA.step();
+    const saved = simA.serialize();
+
+    const simB = restoreSimulation(cfg, [makeLayerModule()], saved);
+    simA.step();
+    simB.step();
+    expect(simB.hash()).toBe(simA.hash());
+    expect(simB.changedLayers()).toEqual([]);
+
+    // Directly exercise restoreState when load() calls ctx.writeLayer():
+    // changedLayers must remain empty so the next tick's snapshot/hash
+    // matches the uninterrupted run.
+    const internals = createInternals(cfg);
+    const ctx = createContext(internals);
+    const builder = createBuilder(internals, 'frontline_td:test.mirror_mod');
+    const writer = builder.claimLayerWriter(MirrorLayer);
+    let mirroredVal = 0;
+    builder.state('frontline_td:test.mirror_mod', {
+      save: () => ({ mirrored: mirroredVal }),
+      load: (data) => {
+        mirroredVal = (data as { mirrored: number }).mirrored;
+        ctx.writeLayer(writer)[0] = mirroredVal;
+      },
+    });
+    finalizeBuilder(internals);
+    restoreState(internals, saved);
+
+    expect(internals.changedLayers.size).toBe(0);
+    expect([...internals.lastChangedLayers]).toEqual(['frontline_td:test.mirror_layer']);
+    expect(hashCanonical(serializeState(internals))).toBe(hashCanonical(saved));
   });
 });

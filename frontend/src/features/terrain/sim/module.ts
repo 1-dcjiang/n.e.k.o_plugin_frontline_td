@@ -55,8 +55,21 @@ export function createTerrainModule(
         id: 'frontline_td:terrain.mirror_blocked',
         phase: 'capture_fog',
         run(ctx) {
-          if (blocked.takeDirty()) {
-            ctx.writeLayer(blockedWriter).set(blocked.save());
+          if (blocked.takeDirty() || ctx.tick === 0) {
+            const next = blocked.save();
+            const cur = ctx.layer(BlockedLayer);
+            let differed = cur.length !== next.length;
+            if (!differed) {
+              for (let k = 0; k < next.length; k++) {
+                if (cur[k] !== next[k]) {
+                  differed = true;
+                  break;
+                }
+              }
+            }
+            if (differed) {
+              ctx.writeLayer(blockedWriter).set(next);
+            }
           }
         },
       });

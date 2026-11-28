@@ -1,93 +1,22 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { toFactionId, toTick, type Snapshot } from '../../../core/index';
-import type { WorkerToMain } from '../../../protocol/index';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
 import { createSimClient, type WorkerLike } from '../../../client/sim-client';
+import { createSnapshotReader } from '../../../client/use-snapshot';
+import { toFactionId, toTick, type Snapshot } from '../../../core/index';
+import type { MatchSetup, WorkerToMain } from '../../../protocol/index';
 import type { HudContext } from '../../../ui/hud-panels';
 import { SquadsChannel, type SquadView } from '../protocol';
 
-const hookState = {
-  refs: [] as { current: unknown }[],
-  callbacks: [] as { fn: unknown; deps: readonly unknown[] }[],
-  subs: [] as (
-    | {
-        subscribe: ((cb: () => void) => () => void) | null;
-        unsub: (() => void) | null;
-        value: unknown;
-      }
-    | undefined
-  )[],
-  idx: 0,
-  onRerender: () => undefined,
-};
-
-function resetHookState(): void {
-  for (const s of hookState.subs) {
-    s?.unsub?.();
-  }
-  hookState.refs = [];
-  hookState.callbacks = [];
-  hookState.subs = [];
-  hookState.idx = 0;
-  hookState.onRerender = () => undefined;
-}
-
-vi.mock('react', () => ({
-  useRef: <T,>(initial: T): { current: T } => {
-    const i = hookState.idx++;
-    let cell = hookState.refs[i];
-    if (cell === undefined) {
-      cell = { current: initial };
-      hookState.refs[i] = cell;
-    }
-    return cell as { current: T };
-  },
-  useCallback: <T extends (...args: never[]) => unknown>(fn: T, deps: readonly unknown[]): T => {
-    const i = hookState.idx++;
-    const prev = hookState.callbacks[i];
-    if (
-      prev !== undefined &&
-      prev.deps.length === deps.length &&
-      prev.deps.every((d, k) => Object.is(d, deps[k]))
-    ) {
-      return prev.fn as T;
-    }
-    hookState.callbacks[i] = { fn, deps };
-    return fn;
-  },
-  useSyncExternalStore: <T,>(
-    subscribe: (onStoreChange: () => void) => () => void,
-    getSnapshot: () => T,
-  ): T => {
-    const i = hookState.idx++;
-    let entry = hookState.subs[i];
-    if (entry === undefined) {
-      entry = { subscribe: null, unsub: null, value: undefined };
-      hookState.subs[i] = entry;
-    }
-    const next = getSnapshot();
-    entry.value = next;
-    if (entry.subscribe !== subscribe) {
-      entry.unsub?.();
-      entry.subscribe = subscribe;
-      entry.unsub = subscribe(() => {
-        const updated = getSnapshot();
-        if (!Object.is(entry.value, updated)) {
-          entry.value = updated;
-          hookState.onRerender();
-        }
-      });
-    }
-    return next;
-  },
-}));
-
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string) => key,
+    t: (key: string, opts?: { count?: number; time?: string }) =>
+      opts?.count !== undefined && opts.time !== undefined
+        ? `${key}:${opts.count}:${opts.time}`
+        : key,
   }),
 }));
 
-const { ThreatBanner } = await import('./ThreatBanner');
+const { ThreatBanner, selectThreat, sameThreat } = await import('./ThreatBanner');
 
 function fakeWorker(): WorkerLike & { emit(message: WorkerToMain): void } {
   let listener: ((event: MessageEvent<WorkerToMain>) => void) | null = null;
@@ -102,13 +31,13 @@ function fakeWorker(): WorkerLike & { emit(message: WorkerToMain): void } {
   };
 }
 
-function snapshotWithThreat(tick: number): Snapshot {
+function snapshotWithThreat(tick: number, launchTickOffset = 100): Snapshot {
   const squad: SquadView = {
     id: 1,
     faction: 2,
     memberCount: 4,
     strength: 4,
-    order: { kind: 'gather', x: 10, y: 10, radius: 3, launchTick: tick + 100 },
+    order: { kind: 'gather', x: 10, y: 10, radius: 3, launchTick: tick + launchTickOffset },
     phase: 'gather',
     centroid: { x: 10, y: 10 },
   };
@@ -122,46 +51,77 @@ function snapshotWithThreat(tick: number): Snapshot {
   };
 }
 
-describe('ThreatBanner', () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-    resetHookState();
-  });
+function emptySnapshot(tick: number): Snapshot {
+  return {
+    tick: toTick(tick),
+    observer: toFactionId(1),
+    channels: { [SquadsChannel.id]: { squads: [] } },
+    events: [],
+    layers: {},
+    changedLayers: [],
+  };
+}
 
-  afterEach(() => {
-    resetHookState();
-    vi.useRealTimers();
-  });
+describe('ThreatBanner selector & dedupe', () => {
+  it('selects threat summary and preserves reference across equal summaries', () => {
+    const worker = fakeWorker();
+    const client = createSimClient(worker);
+    const read = createSnapshotReader(client, selectThreat, sameThreat);
 
-  it('synchronously clears stale threat on ctx.client prop swap without a stale render frame', () => {
+    expect(read()).toBeNull();
+
+    worker.emit({ kind: 'snapshot', snapshot: snapshotWithThreat(10, 100) });
+    const first = read();
+    expect(first).toEqual({ count: 4, ticksLeft: 100 });
+
+    // Same remaining ticks -> sameThreat holds -> cached reference preserved.
+    worker.emit({ kind: 'snapshot', snapshot: snapshotWithThreat(20, 100) });
+    expect(read()).toBe(first);
+
+    // Remaining ticks changes -> returns updated summary.
+    worker.emit({ kind: 'snapshot', snapshot: snapshotWithThreat(20, 60) });
+    const updated = read();
+    expect(updated).toEqual({ count: 4, ticksLeft: 60 });
+    expect(updated).not.toBe(first);
+
+    // Restart clears latest to null -> returns null.
+    client.restart({} as MatchSetup);
+    expect(read()).toBeNull();
+  });
+});
+
+describe('ThreatBanner markup', () => {
+  it('renders threat banner, clears synchronously on client swap, and renders again on new threat', () => {
     const workerA = fakeWorker();
     const clientA = createSimClient(workerA);
-    workerA.emit({ kind: 'snapshot', snapshot: snapshotWithThreat(10) });
+    workerA.emit({ kind: 'snapshot', snapshot: snapshotWithThreat(10, 100) });
 
     const workerB = fakeWorker();
     const clientB = createSimClient(workerB);
 
-    let activeClient = clientA;
-    let renders = 0;
-    const render = () => {
-      hookState.idx = 0;
-      renders += 1;
-      return ThreatBanner({ ctx: { client: activeClient } as unknown as HudContext });
-    };
-    hookState.onRerender = () => {
-      render();
-    };
+    const htmlA = renderToStaticMarkup(
+      <ThreatBanner ctx={{ client: clientA } as unknown as HudContext} />,
+    );
+    expect(htmlA).toContain('hud.threat:4:00:05');
 
-    expect(render()).not.toBeNull();
+    // Swapping ctx.client to clientB (latest === null) renders empty synchronously.
+    const htmlSwap = renderToStaticMarkup(
+      <ThreatBanner ctx={{ client: clientB } as unknown as HudContext} />,
+    );
+    expect(htmlSwap).toBe('');
 
-    // Swapping ctx.client to clientB (latest === null) updates synchronously in the same render.
-    activeClient = clientB;
-    expect(render()).toBeNull();
+    // Receiving a threat snapshot on clientB renders the new threat.
+    workerB.emit({ kind: 'snapshot', snapshot: snapshotWithThreat(20, 40) });
+    const htmlB = renderToStaticMarkup(
+      <ThreatBanner ctx={{ client: clientB } as unknown as HudContext} />,
+    );
+    expect(htmlB).toContain('hud.threat:4:00:02');
 
-    // Receiving a threat snapshot on clientB triggers a reactive re-render.
-    const rendersBefore = renders;
-    workerB.emit({ kind: 'snapshot', snapshot: snapshotWithThreat(20) });
-    expect(renders).toBe(rendersBefore + 1);
-    expect(render()).not.toBeNull();
+    // Snapshot with no threats renders empty.
+    workerB.emit({ kind: 'snapshot', snapshot: emptySnapshot(30) });
+    const htmlCleared = renderToStaticMarkup(
+      <ThreatBanner ctx={{ client: clientB } as unknown as HudContext} />,
+    );
+    expect(htmlCleared).toBe('');
   });
 });

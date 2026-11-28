@@ -34,6 +34,7 @@ export interface Metrics {
   tsExpectError: number;
   eslintDisable: number;
   longFiles: number;
+  viMockReact: number;
 }
 
 const METRIC_NAMES = Object.keys({
@@ -42,6 +43,7 @@ const METRIC_NAMES = Object.keys({
   tsExpectError: 0,
   eslintDisable: 0,
   longFiles: 0,
+  viMockReact: 0,
 } satisfies Metrics) as (keyof Metrics)[];
 
 function* sourceFiles(root: string): Generator<string> {
@@ -72,6 +74,7 @@ const PATTERNS = {
   tsIgnore: /@ts-(?:ignore)\b/g,
   tsExpectError: /@ts-(?:expect-error)\b/g,
   eslintDisable: /eslint-(?:disable)(?:-next-line|-line)?\b/g,
+  viMockReact: /\bvi\.mock\(\s*['"]react['"]\s*[,)]/g,
 } as const;
 
 export function measure(frontendRoot: string = FRONTEND_ROOT): Metrics {
@@ -81,6 +84,7 @@ export function measure(frontendRoot: string = FRONTEND_ROOT): Metrics {
     tsExpectError: 0,
     eslintDisable: 0,
     longFiles: 0,
+    viMockReact: 0,
   };
   for (const dir of SCANNED_DIRS) {
     for (const file of sourceFiles(path.join(frontendRoot, dir))) {
@@ -89,6 +93,7 @@ export function measure(frontendRoot: string = FRONTEND_ROOT): Metrics {
       metrics.tsIgnore += countInText(text, PATTERNS.tsIgnore);
       metrics.tsExpectError += countInText(text, PATTERNS.tsExpectError);
       metrics.eslintDisable += countInText(text, PATTERNS.eslintDisable);
+      metrics.viMockReact += countInText(text, PATTERNS.viMockReact);
       if (!isLongFileExempt(file) && splitLines(text).length > LONG_FILE_RED_LINES) {
         metrics.longFiles += 1;
       }

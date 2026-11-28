@@ -69,6 +69,8 @@
 - 输入的流程是"按键或鼠标 → 意图 → 命令"，不要在组件里直接监听某个具体按键。
 - 事件用各自的游标从 `sim-client` 的事件日志读取（`eventsSince`）；一份快照可能带多个 tick 的事件（ADR 0045）。
 - 跨帧保存对模拟数据的引用时用稳定键（句柄、句柄对），不存会重排的下标（ADR 0045）。
+- Active Pause 与 WebGL 上下文恢复（[ADR 0065](docs/adr/0065-third-review-remediation-and-agent-guardrails.md)）：模拟暂停时 `frameloop` 保持 `"always"` 以维持镜头阻尼、Dolly-Zoom 与放置幽灵实时响应（禁止在暂停时切为 `"demand"`）；仅在 `document.hidden` 或 WebGL 上下文丢失时切为 `"never"`，并在上下文恢复后从 live worker 快照重挂 `<Canvas>`。
+- 纯 Node UI 测试纪律（[ADR 0065](docs/adr/0065-third-review-remediation-and-agent-guardrails.md)）：单元与场景测试运行于纯 Node（不引入 `jsdom`/`happy-dom`）；状态订阅/控制器抽离为纯 `.ts` 辅助直接单测，静态渲染用 `renderToStaticMarkup`，真实 DOM/WebGL 交由 `e2e/`，严禁 `vi.mock('react')` 手写 Hook 替身（`ratchet` `viMockReact: 0` 守门）。
 
 ## 加东西之前
 - 先查索引，找已有实现。有就复用或扩展，不要复制一份再改。

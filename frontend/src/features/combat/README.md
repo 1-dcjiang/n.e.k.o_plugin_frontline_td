@@ -27,10 +27,11 @@
 - 检查器 `frontline_td:combat`（血量/武器/目标）。
 
 ## 不变量
-- `combat.fire` 查询带 `OPERATIONAL_EXCLUDE`，且每 tick 在
-  `combat_intent` 重建分桶网格；目标保留优先，否则取最近敌对
-  （距离相同按 id）。`orders` 阶段调用 `nearestHostile`/
-  `inWeaponReach` 时读取的是上一 tick 的分桶，读字段前必须用
+- `combat.fire` 查询带 `OPERATIONAL_EXCLUDE`，目标保留优先，否则与
+  `nearestHostile`/`inWeaponReach` 共用 `findNearestHostile`
+  （距离相同按 id）。分桶网格按阶段保鲜：每 tick 首次在 `movement`
+  前查询时懒重建（消除跨 tick 脏读与读档差异），并在
+  `combat_intent` 开火前无条件按移动后坐标重建；命中读取字段前仍用
   `ctx.has(...)` 校验回收 ID（ADR 0040 / ADR 0045）。
 - 无消耗武器无需 `CargoStore` 即可开火；有消耗武器需单格货槽余额
   ≥ 弹药成本；开火发出 `DamageIntent`、可选 `ConsumeIntent` 与
@@ -50,4 +51,5 @@
   [ADR 0040](../../../../docs/adr/0040-entity-id-reuse-component-reads.md)、
   [ADR 0045](../../../../docs/adr/0045-second-review-conventions.md)、
   [ADR 0047](../../../../docs/adr/0047-component-ownership-manifest.md)、
-  [ADR 0062](../../../../docs/adr/0062-client-contribution-registry.md)。
+  [ADR 0062](../../../../docs/adr/0062-client-contribution-registry.md)、
+  [ADR 0065](../../../../docs/adr/0065-third-review-remediation-and-agent-guardrails.md)。
