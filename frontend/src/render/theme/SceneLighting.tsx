@@ -208,10 +208,14 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
   }, [gl, software]);
 
   // PMREM environment from the procedural sky: MeshStandardMaterials pick
-  // up ambient/reflection light from scene.environment.
+  // up ambient/reflection light from scene.environment. Skipped on
+  // non-capture software rasterizers to avoid ~40 cubeUV taps per pixel.
   useEffect(() => {
+    if (software) {
+      return;
+    }
     return applyPmremEnvironment(gl, scene, theme);
-  }, [gl, scene, theme]);
+  }, [gl, scene, theme, software]);
 
   const diag = Math.hypot(mapWidth, mapHeight);
 

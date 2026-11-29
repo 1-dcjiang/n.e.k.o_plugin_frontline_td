@@ -13,8 +13,8 @@ export default defineConfig({
   // CI keeps 1 worker: concurrent SwiftShader + SimWorker browsers starve
   // main-thread timers and input events on 4-vCPU runners.
   workers: isCI ? 1 : 4,
-  // Long mode-switch sequences approach 35s under software rendering.
-  timeout: 60_000,
+  // Software rendering on shared 4-vCPU CI VMs is ~2.5-3x slower than desktop CPUs.
+  timeout: isCI ? 90_000 : 60_000,
   reporter: isCI ? [['list'], ['html', { open: 'never' }]] : 'list',
   use: {
     baseURL: 'http://127.0.0.1:4173',

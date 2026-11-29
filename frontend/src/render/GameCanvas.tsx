@@ -30,7 +30,13 @@ import { createCoverUniforms } from './cover-uniforms';
 import type { SceneContext, SceneLayerDef } from './scene';
 import { createFogUniforms } from './shaders';
 import { makeDispatch } from './input-dispatch';
-import { PostEffects, SceneLighting, ThemeBackground, VISUAL } from './theme/index';
+import {
+  isSoftwareRenderer,
+  PostEffects,
+  SceneLighting,
+  ThemeBackground,
+  VISUAL,
+} from './theme/index';
 
 const BACKGROUND = '#0c0f11';
 const MARKER_COLOR = VISUAL.markers.move;
@@ -297,6 +303,7 @@ export function GameCanvas({
   );
   const [contextLost, setContextLost] = useState(false);
   const [canvasKey, setCanvasKey] = useState(0);
+  const [softwareGl, setSoftwareGl] = useState(false);
 
   useEffect(() => {
     const onVisibilityChange = (): void => {
@@ -362,6 +369,8 @@ export function GameCanvas({
     [client, db, map, heights, isHostile, fogUniforms, coverUniforms],
   );
   const frameloop = (!isCaptureMode() && docHidden) || contextLost ? 'never' : 'always';
+  const effectiveDpr =
+    dprCap > 0 ? Math.min(window.devicePixelRatio, dprCap) : softwareGl ? 0.5 : undefined;
 
   return (
     <div className={styles['root']}>
@@ -372,9 +381,13 @@ export function GameCanvas({
       <Canvas
         key={canvasKey}
         flat
+        gl={{ antialias: false }}
         frameloop={frameloop}
         style={{ background: BACKGROUND }}
-        {...(dprCap > 0 ? { dpr: Math.min(window.devicePixelRatio, dprCap) } : {})}
+        onCreated={({ gl }) => {
+          setSoftwareGl(!isCaptureMode() && isSoftwareRenderer(gl.getContext()));
+        }}
+        {...(effectiveDpr !== undefined ? { dpr: effectiveDpr } : {})}
       >
         <ContextLossBridge
           client={client}
