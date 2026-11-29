@@ -2,10 +2,10 @@
 
 > 项目：`wislap/n.e.k.o_plugin_frontline_td`
 > 性质：玩法与实施提案，不是 ADR，不包含代码实现
-> 代码依据：`main` 分支提交 `1fab51c93e3d4640f861d53f3d1213c33f5f4773`
+> 代码依据：`main` 分支提交 `51eef37c286d21293cb232f7cc9082a6eafbb4a7`
 > 评审依据：Issue #1 / PR #2 中 `wislap` 的源码复核与拍板意见
 > 核对口径：以仓库当前代码为事实来源；评审意见与代码冲突处，按代码事实修正并单独标注
-> ADR：待主线 `0065` 落地、负责人确认本提案后，再新建 `0066`；本文件不占用 ADR 编号
+> ADR：`0065` 已在 `main` 落地（治理整改）；本提案评审通过后可新建 `0066`，本文件不占用 ADR 编号
 
 ## 1. 结论
 
@@ -95,7 +95,7 @@
 ### 4.4 缺能：保留移动边界，武器用供电标记与窄查询
 
 - **仓库事实**：有能量槽不等于耗能。`main_base` 是 `reserve + export` 发电槽，`power_plant` 是 `production + export` 产物槽，车站、补给站、据点是 `reserve` 储备槽；矿机、弹药厂、机器人工厂是 `production` 输入槽；炮塔是 `lifeline` 维护槽；机器人单位另有 `lifeline` 电池。9 类结构都有能量槽，不能把“有槽”直接等同于“耗能”。
-- `EnergyLowModifier` / `EnergyEmptyModifier` 注册在 `MoveSpeed` 上（`components.ts:81-87`），只适合移动。保留 `[CargoStore, Mover, Faction]` 查询，不把这两个修正挂到炮塔、主基地、电厂、车站、补给站或据点。
+- `EnergyLowModifier` / `EnergyEmptyModifier` 都以 `MoveSpeed` 定义（`components.ts`），只适合移动。保留 `[CargoStore, Mover, Faction]` 查询，不把这两个修正挂到炮塔、主基地、电厂、车站、补给站或据点。
 - 武器是否耗电用 `powerRequired` 标记；炮塔标 `true`，无电池怪物默认 `false`。战斗只对 `powerRequired` 武器做窄能量查询，读取其能量槽/`energyBp`；空电停火。不要复用 `EnergyEmptyModifier` 作为战斗状态，它是移动修正，不是通用供电状态。
 - 若负责人坚持不新增 `powerRequired`，替代方案必须是 combat 自有的供电状态/窄查询，不能把 `EnergyEmptyModifier` 扩展到所有能量槽实体。两种方案都只影响武器，不影响生产/储备建筑。
 - 首版只做空电停火，不做低电冷却 ×2；后续若做低电降射速，按 [ADR 0031](../adr/0031-combat-modifiers-inspect.md) 走 `ctx.stat`。
@@ -123,7 +123,7 @@
 
 ### 阶段 0：文档与 ADR
 
-- 本提案评审通过后，等主线 `0065` 落地，再新建 ADR `0066`。
+- 本提案评审通过后，新建 ADR `0066`；`0065` 已在 `main` 落地，不要重复占用。
 - ADR 只记录已拍板决策，不复制本提案的伪代码、测试清单和调参记录。
 - 本阶段不改代码。
 
@@ -205,4 +205,4 @@
 - 能量判定是否接受“恢复 `powerRequired` + 只对武器做窄能量查询”，而不是把所有能量槽都当耗能或复用移动修正。负责人此前明确否决 `powerRequired`；若坚持否决，需给 combat 一个自有供电状态，不能把 `EnergyEmptyModifier` 扩展到所有能量槽实体。
 - 小队首版只看均值，低电成员占比是否留到后续评估。
 - 检视器首版只展示 `bottleneck` 与 `attachedNode`；若必须显示“节点储备供给”，是否允许新增每槽 1 bit 的 `fromReserve`。
-- ADR `0066` 在主线 `0065` 落地后创建，本提案不提前占用编号。
+- ADR `0066` 待本提案评审通过后创建；`0065` 已在 `main` 落地，本提案不提前占用编号。
