@@ -371,6 +371,7 @@ export function GameCanvas({
           only when (!isCaptureMode() && docHidden) || contextLost. */}
       <Canvas
         key={canvasKey}
+        flat
         frameloop={frameloop}
         style={{ background: BACKGROUND }}
         {...(dprCap > 0 ? { dpr: Math.min(window.devicePixelRatio, dprCap) } : {})}

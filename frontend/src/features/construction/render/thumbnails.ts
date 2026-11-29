@@ -18,21 +18,22 @@ export function renderStructureThumbnails(
   bevel: number = VISUAL.geometry.bevel,
 ): ReadonlyMap<string, string> {
   const out = new Map<string, string>();
-  const canvas = document.createElement('canvas');
-  canvas.width = THUMB_SIZE;
-  canvas.height = THUMB_SIZE;
-  const renderer = new THREE.WebGLRenderer({
-    canvas,
-    antialias: true,
-    alpha: true,
-    preserveDrawingBuffer: true,
-  });
+  let renderer: THREE.WebGLRenderer | null = null;
   let geometries: SilhouetteGeometries | null = null;
   let material: THREE.MeshStandardMaterial | null = null;
   let mesh: THREE.Mesh | null = null;
   const scene = new THREE.Scene();
 
   try {
+    const canvas = document.createElement('canvas');
+    canvas.width = THUMB_SIZE;
+    canvas.height = THUMB_SIZE;
+    renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      alpha: true,
+      preserveDrawingBuffer: true,
+    });
     renderer.setSize(THUMB_SIZE, THUMB_SIZE, false);
     scene.add(new THREE.HemisphereLight('#cfe2f5', '#4a5240', 1.1));
     const sun = new THREE.DirectionalLight('#fff4dd', 2.2);
@@ -68,6 +69,9 @@ export function renderStructureThumbnails(
       renderer.render(scene, camera);
       out.set(kind.id, renderer.domElement.toDataURL('image/png'));
     }
+  } catch {
+    out.clear();
+    return out;
   } finally {
     if (mesh !== null) {
       scene.remove(mesh);
@@ -76,8 +80,8 @@ export function renderStructureThumbnails(
       disposeSilhouetteGeometries(geometries);
     }
     material?.dispose();
-    renderer.dispose();
-    renderer.forceContextLoss();
+    renderer?.dispose();
+    renderer?.forceContextLoss();
   }
   return out;
 }

@@ -19,3 +19,13 @@ id = "main"
 title = "frontline_td"
 entry = "static/index.html"
 mode = "static"
+
+# Why Not auto_start = true / keywords / separate python.yml:
+# - Static UI panel only: host serves static/index.html directly and needs no
+#   resident Python worker at startup, so auto_start stays false.
+# - keywords are omitted because no @plugin_entry NekoClaw tool routes exist.
+# - Upstream .github/workflows/verify.yml already runs ruff + `neko-plugin check -r`
+#   (manifest check, isolated class import, pytest, and tag == version gate).
+[plugin_runtime]
+enabled = true
+auto_start = false

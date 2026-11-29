@@ -2,6 +2,9 @@
 // continuously and Q / E rotate horizontal yaw while held. The tracker keeps
 // a pressed-key set and exposes panVector() / yawDelta(); the camera rig
 // reads both every frame.
+// Why Not Map instead of plain record: `KeyboardEvent.code` is a closed W3C
+// physical-key domain and `handleKeyDown` checks `Object.hasOwn` before adding
+// to `held`, so lookups in `panVector()` / `yawDelta()` never hit `Object.prototype`.
 const PAN_KEYS: Readonly<Record<string, { x: number; y: number }>> = {
   KeyW: { x: 0, y: -1 },
   ArrowUp: { x: 0, y: -1 },
@@ -43,7 +46,7 @@ export function createPanTracker(): PanTracker {
   const held = new Set<string>();
   return {
     handleKeyDown(code) {
-      if (code in PAN_KEYS || code in ROTATE_KEYS) {
+      if (Object.hasOwn(PAN_KEYS, code) || Object.hasOwn(ROTATE_KEYS, code)) {
         held.add(code);
       }
     },

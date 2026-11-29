@@ -28,7 +28,7 @@ describe('check-size', () => {
     expect(main(dirWithBytes(1024))).toBe(0);
   });
 
-  it('warns but exits 0 over 24 MiB', () => {
+  it('warns but exits 0 over WARN_BYTES', () => {
     expect(main(dirWithBytes(WARN_BYTES + 1))).toBe(0);
   });
 

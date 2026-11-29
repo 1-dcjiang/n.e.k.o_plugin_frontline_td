@@ -29,7 +29,9 @@ const getStructureThumbnails: ThumbnailRenderer = (db) => {
     return cached;
   }
   const rendered = renderStructureThumbnails(db);
-  thumbnailCache.set(db, rendered);
+  if (rendered.size > 0) {
+    thumbnailCache.set(db, rendered);
+  }
   return rendered;
 };
 

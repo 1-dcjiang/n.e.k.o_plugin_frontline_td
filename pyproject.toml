@@ -2,3 +2,17 @@
 name = "frontline_td"
 version = "0.1.0"
 dependencies = []
+
+[tool.neko.build]
+exclude_dirs = [
+  "docs",
+  "frontend",
+  "tests",
+]
+exclude_files = [
+  ".gitattributes",
+  ".gitignore",
+  "AGENTS.md",
+  "CLAUDE.md",
+  "CONTRIBUTING.md",
+]

@@ -20,15 +20,8 @@ import { isCaptureMode } from '../../client/capture-mode';
 import { useUiStore } from '../../client/ui-store';
 import { cameraTransitionState } from '../camera-transition';
 import { getSceneCameras, setEffectComposer } from '../composer-ref';
+import { isSoftwareRenderer } from './software-gl';
 import { VISUAL } from './visual';
-
-const SOFTWARE_RENDERER = /swiftshader|llvmpipe|software/i;
-
-function isSoftwareRenderer(gl: WebGLRenderingContext): boolean {
-  const info = gl.getExtension('WEBGL_debug_renderer_info');
-  const param = info?.['UNMASKED_RENDERER_WEBGL'] ?? gl.RENDERER;
-  return SOFTWARE_RENDERER.test(String(gl.getParameter(param)));
-}
 
 function syncAoPassForTransition(pass: N8AOPostPass, baseIntensity: number, blend: number): void {
   const shouldEnable = blend < 1;
@@ -84,33 +77,36 @@ export function PostEffects() {
   const cameras = useMemo(() => getSceneCameras(gl), [gl]);
   const { post } = VISUAL;
   // Capture mode forces the full post chain on software rasterizers so
-  // screenshot diffs cover every pass (N8AO/bloom are skipped only on real
-  // software rendering).
+  // screenshot diffs cover every pass. Live interactive sessions skip
+  // EffectComposer + SMAA completely on software rasterizers to avoid
+  // starving 4-vCPU CI runners.
   const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl.getContext()), [gl]);
+  useEffect(() => {
+    if (software) {
+      setEffectComposer(null);
+    }
+  }, [software]);
   // Debug-panel render-cost toggles (all on by default).
   const cost = useUiStore((s) => s.renderCost);
+  if (software) {
+    return null;
+  }
   return (
     <EffectComposer camera={cameras.persp} multisampling={0} ref={setEffectComposer}>
-      {software ? (
-        <></>
+      {cost.n8ao ? (
+        <AoPass camera={cameras.persp} aoRadius={post.aoRadius} intensity={post.aoIntensity} />
       ) : (
-        <>
-          {cost.n8ao ? (
-            <AoPass camera={cameras.persp} aoRadius={post.aoRadius} intensity={post.aoIntensity} />
-          ) : (
-            <></>
-          )}
-          {cost.bloom ? (
-            <Bloom
-              intensity={post.bloomIntensity}
-              luminanceThreshold={post.bloomThreshold}
-              luminanceSmoothing={0.15}
-              mipmapBlur
-            />
-          ) : (
-            <></>
-          )}
-        </>
+        <></>
+      )}
+      {cost.bloom ? (
+        <Bloom
+          intensity={post.bloomIntensity}
+          luminanceThreshold={post.bloomThreshold}
+          luminanceSmoothing={0.15}
+          mipmapBlur
+        />
+      ) : (
+        <></>
       )}
       <BrightnessContrast contrast={post.contrast - 1} />
       <HueSaturation saturation={post.saturation - 1} />

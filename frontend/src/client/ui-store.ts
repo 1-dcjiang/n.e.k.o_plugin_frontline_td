@@ -135,13 +135,17 @@ export const useUiStore = create<UiState>((set) => ({
       return { hiddenSceneLayers: next };
     });
   },
+  // Reset per-match overlays and view toggles; grassDensity and renderCost
+  // intentionally persist across match restarts as user quality preferences.
   reset: () => {
     set({
       debugPanelOpen: false,
       gpuPerObject: false,
+      info2d: true,
       logisticsOverlay: false,
       keymapHelpOpen: false,
       minimapOpen: true,
+      hiddenSceneLayers: new Set<string>(),
     });
   },
 }));

@@ -8,10 +8,11 @@ const isCI = process.env['CI'] !== undefined;
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: true,
-  // GPU rendering locally makes each test a few seconds, so one worker
-  // per test. CI keeps 2: headless SwiftShader WebGL + SimWorker
-  // browsers starve timers under multi-worker software rendering.
-  workers: isCI ? 2 : 9,
+  // 4 workers locally avoid 9-way D3D11 GPU context contention during
+  // WEBGL_lose_context recovery tests while keeping runs around 15s.
+  // CI keeps 1 worker: concurrent SwiftShader + SimWorker browsers starve
+  // main-thread timers and input events on 4-vCPU runners.
+  workers: isCI ? 1 : 4,
   // Long mode-switch sequences approach 35s under software rendering.
   timeout: 60_000,
   reporter: isCI ? [['list'], ['html', { open: 'never' }]] : 'list',

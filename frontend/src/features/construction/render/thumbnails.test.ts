@@ -3,6 +3,7 @@ import { loadContent } from '../../../content/index';
 import { STRUCTURE_SILHOUETTES } from '../content';
 
 const spyState = {
+  throwInRenderer: false,
   throwInRender: false,
   throwInGeometries: false,
   rendererDispose: vi.fn(),
@@ -16,6 +17,11 @@ const spyState = {
 
 vi.mock('three', () => {
   class MockWebGLRenderer {
+    constructor() {
+      if (spyState.throwInRenderer) {
+        throw new Error('webgl context unavailable');
+      }
+    }
     domElement = { toDataURL: () => 'data:image/png;base64,mock' };
     setSize = spyState.rendererSetSize;
     render(...args: unknown[]) {
@@ -99,6 +105,7 @@ describe('renderStructureThumbnails', () => {
   const buildableCount = db.structures.list.filter((s) => s.build !== undefined).length;
 
   beforeEach(() => {
+    spyState.throwInRenderer = false;
     spyState.throwInRender = false;
     spyState.throwInGeometries = false;
     vi.clearAllMocks();
@@ -122,9 +129,18 @@ describe('renderStructureThumbnails', () => {
     expect(spyState.rendererForceContextLoss).toHaveBeenCalledTimes(1);
   });
 
-  it('cleans up GPU resources safely when rendering throws', () => {
+  it('returns an empty map cleanly when WebGLRenderer creation throws', () => {
+    spyState.throwInRenderer = true;
+    const thumbs = renderStructureThumbnails(db);
+    expect(thumbs.size).toBe(0);
+    expect(spyState.rendererDispose).not.toHaveBeenCalled();
+    expect(spyState.rendererForceContextLoss).not.toHaveBeenCalled();
+  });
+
+  it('returns an empty map and cleans up GPU resources safely when rendering throws', () => {
     spyState.throwInRender = true;
-    expect(() => renderStructureThumbnails(db)).toThrow('render failed');
+    const thumbs = renderStructureThumbnails(db);
+    expect(thumbs.size).toBe(0);
     expect(spyState.sceneRemove).toHaveBeenCalledTimes(1);
     expect(spyState.geoDispose).toHaveBeenCalledTimes(STRUCTURE_SILHOUETTES.length);
     expect(spyState.materialDispose).toHaveBeenCalledTimes(1);
@@ -132,9 +148,10 @@ describe('renderStructureThumbnails', () => {
     expect(spyState.rendererForceContextLoss).toHaveBeenCalledTimes(1);
   });
 
-  it('disposes material and renderer cleanly even when geometry creation throws before mesh exists', () => {
+  it('returns an empty map and disposes material and renderer cleanly when geometry creation throws', () => {
     spyState.throwInGeometries = true;
-    expect(() => renderStructureThumbnails(db)).toThrow('geometry build failed');
+    const thumbs = renderStructureThumbnails(db);
+    expect(thumbs.size).toBe(0);
     expect(spyState.sceneRemove).not.toHaveBeenCalled();
     expect(spyState.geoDispose).not.toHaveBeenCalled();
     expect(spyState.materialDispose).toHaveBeenCalledTimes(1);

@@ -125,3 +125,76 @@ test('WebGL context loss pauses sim, shows recovery overlay, and restores cleanl
 
   expect(failures).toEqual([]);
 });
+
+test('host display SDK stub enables fullscreen button and toggles state cleanly', async ({
+  page,
+}) => {
+  const failures: string[] = [];
+  page.on('pageerror', (error) => {
+    failures.push(`pageerror: ${error.message}`);
+  });
+  page.on('console', (message) => {
+    if (message.type() === 'error' && !message.location().url.includes(SDK_404)) {
+      failures.push(`console.error: ${message.text()}`);
+    }
+  });
+  page.on('requestfailed', (request) => {
+    if (!request.url().includes(SDK_404)) {
+      failures.push(`requestfailed: ${request.url()}`);
+    }
+  });
+  page.on('response', (response) => {
+    if (response.status() >= 400 && !response.url().includes(SDK_404)) {
+      failures.push(`http ${response.status()}: ${response.url()}`);
+    }
+  });
+
+  await page.addInitScript(() => {
+    let state: {
+      mode: 'normal' | 'fullscreen' | 'focus';
+      supportedModes: ('fullscreen' | 'focus')[];
+    } = {
+      mode: 'normal',
+      supportedModes: ['fullscreen'],
+    };
+    const listeners = new Set<(s: typeof state) => void>();
+    const notify = (): void => {
+      for (const listener of listeners) {
+        listener(state);
+      }
+    };
+    (window as unknown as { NekoPluginDisplay: unknown }).NekoPluginDisplay = {
+      requestMode(mode: 'fullscreen' | 'focus') {
+        state = { mode, supportedModes: ['fullscreen'] };
+        notify();
+        return Promise.resolve({ status: 'applied', state });
+      },
+      exit() {
+        state = { mode: 'normal', supportedModes: ['fullscreen'] };
+        notify();
+        return Promise.resolve({ status: 'applied', state });
+      },
+      getState() {
+        return state;
+      },
+      onStateChange(listener: (s: typeof state) => void) {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+    };
+  });
+
+  await page.goto('/');
+  await expect(page.locator('canvas').first()).toBeVisible();
+  const middleRight = page.locator('[data-hud-slot="middleRight"]');
+  const fsBtn = middleRight.getByRole('button', { name: /全屏|Fullscreen/ });
+  await expect(fsBtn).toBeEnabled();
+  await fsBtn.click();
+  await expect(fsBtn).toHaveClass(/btnActive/);
+  await fsBtn.click();
+  await expect(fsBtn).not.toHaveClass(/btnActive/);
+
+  expect(failures).toEqual([]);
+});

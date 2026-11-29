@@ -9,6 +9,7 @@ import {
   checkDocs,
   checkFeatureReadme,
   checkFeatureReadmeRefs,
+  checkVersionParity,
   FEATURE_README_HEADINGS,
   headingSlugs,
 } from './check-docs.ts';
@@ -280,5 +281,28 @@ describe('checkFeatureReadmeSize', () => {
     expect(checkFeatureReadmeSize(text)).toBeNull();
     const exact80 = `${Array.from({ length: 80 }, () => 'y').join('\r\n')}\r\n`;
     expect(checkFeatureReadmeSize(exact80)).toBeNull();
+  });
+
+  it('validates version parity across plugin.toml, pyproject.toml, and frontend/package.json', () => {
+    writeFileSync(
+      path.join(root, 'plugin.toml'),
+      '[plugin]\nid = "frontline_td"\nversion = "0.1.0"\n',
+    );
+    writeFileSync(
+      path.join(root, 'pyproject.toml'),
+      '[project]\nname = "frontline_td"\nversion = "0.1.0"\n',
+    );
+    mkdirSync(path.join(root, 'frontend'), { recursive: true });
+    writeFileSync(
+      path.join(root, 'frontend', 'package.json'),
+      '{"name":"frontline-td","version":"0.1.0"}\n',
+    );
+    expect(checkVersionParity(root)).toBeNull();
+
+    writeFileSync(
+      path.join(root, 'frontend', 'package.json'),
+      '{"name":"frontline-td","version":"0.2.0"}\n',
+    );
+    expect(checkVersionParity(root)).toMatch('mismatch');
   });
 });

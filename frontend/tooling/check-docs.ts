@@ -274,6 +274,49 @@ function findBrokenLinks(root: string, repoRelativePath: string): string[] {
   return broken;
 }
 
+function extractTomlSectionVersion(tomlText: string, section: string): string | null {
+  let inSection = false;
+  for (const rawLine of splitLines(tomlText)) {
+    const line = rawLine.replace(/#.*$/, '').trim();
+    if (line === '') {
+      continue;
+    }
+    const header = /^\[([^\]]+)\]$/.exec(line);
+    if (header !== null) {
+      inSection = header[1]?.trim() === section;
+      continue;
+    }
+    if (!inSection) {
+      continue;
+    }
+    const ver = /^version\s*=\s*["']([^"']+)["']$/.exec(line);
+    if (ver !== null) {
+      return ver[1] ?? null;
+    }
+  }
+  return null;
+}
+
+export function checkVersionParity(root: string): string | null {
+  const pluginTomlPath = path.join(root, 'plugin.toml');
+  const pyprojectPath = path.join(root, 'pyproject.toml');
+  const packageJsonPath = path.join(root, 'frontend', 'package.json');
+  if (!existsSync(pluginTomlPath) || !existsSync(pyprojectPath) || !existsSync(packageJsonPath)) {
+    return null;
+  }
+  const pluginVer = extractTomlSectionVersion(readFileSync(pluginTomlPath, 'utf8'), 'plugin');
+  const pyprojectVer = extractTomlSectionVersion(readFileSync(pyprojectPath, 'utf8'), 'project');
+  const pkg = JSON.parse(readFileSync(packageJsonPath, 'utf8')) as { version?: unknown };
+  const frontendVer = typeof pkg.version === 'string' ? pkg.version : null;
+  if (pluginVer === null || pyprojectVer === null || frontendVer === null) {
+    return `version parity: missing version field (plugin.toml=${String(pluginVer)}, pyproject.toml=${String(pyprojectVer)}, frontend/package.json=${String(frontendVer)})`;
+  }
+  if (pluginVer !== pyprojectVer || pluginVer !== frontendVer) {
+    return `version parity mismatch: plugin.toml=${pluginVer}, pyproject.toml=${pyprojectVer}, frontend/package.json=${frontendVer}`;
+  }
+  return null;
+}
+
 export function checkDocs(root: string = PLUGIN_ROOT): string[] {
   const errors: string[] = [];
   const files = listFiles(root);
@@ -328,6 +371,11 @@ export function checkDocs(root: string = PLUGIN_ROOT): string[] {
         errors.push(`frontend/src/features/${entry.name}/README.md: ${refsProblem}`);
       }
     }
+  }
+
+  const versionProblem = checkVersionParity(root);
+  if (versionProblem !== null) {
+    errors.push(versionProblem);
   }
 
   return errors;

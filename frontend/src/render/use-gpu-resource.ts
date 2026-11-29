@@ -36,6 +36,13 @@ function disposeGpu(resource: GpuResourceInput): void {
  * value changes (useMemo rebuilds it) and once more on unmount. Creation
  * stays in a call-site useMemo because react-compiler requires literal
  * hook dependency lists.
+ *
+ * Why Not <StrictMode>: React 19 dev StrictMode runs a simulated effect
+ * unmount + remount WITHOUT re-running `useMemo`, which would call
+ * `disposeGpu(resource)` on live Three.js BufferGeometry / Material /
+ * DataTexture instances still attached to the scene graph. Keep `<StrictMode>`
+ * disabled unless GPU allocations move out of `useMemo` into ref-counted
+ * factories.
  */
 export function useGpuResource(resource: GpuResourceInput): void {
   useEffect(() => {

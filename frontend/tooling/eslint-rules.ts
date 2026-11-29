@@ -153,6 +153,11 @@ export const downloadBanBlock: Linter.Config = {
 
 // Only host/ may talk to the network (ADR 0023); purity zones already ban
 // these globals entirely.
+//
+// Why Not ban `fetch` / `crypto` inside `src/host/`: `src/host/` sits outside
+// PURITY_ZONES and is the single intentional asset-loader / host-bridge
+// boundary where `fetch` + Web Crypto SHA-256 verification (ADR 0023 D-1) run
+// before verified data enters `content/`.
 export const networkGlobalsBlock: Linter.Config = {
   files: ['src/**/*.{ts,tsx}'],
   ignores: [...PURITY_ZONES, `!${MODE_UI}`, 'src/host/**/*.{ts,tsx}'],

@@ -52,13 +52,16 @@ const PRESETS: Record<CapturePreset, Omit<CaptureSpec, 'preset' | 'seed'>> = {
   },
 };
 
-function parseCapture(search: string): CaptureSpec | null {
+function isCapturePreset(raw: string): raw is CapturePreset {
+  return Object.hasOwn(PRESETS, raw);
+}
+
+export function parseCapture(search: string): CaptureSpec | null {
   const raw = new URLSearchParams(search).get('capture');
-  if (raw === null || !(raw in PRESETS)) {
+  if (raw === null || !isCapturePreset(raw)) {
     return null;
   }
-  const preset = raw as CapturePreset;
-  return { preset, seed: CAPTURE_SEED, ...PRESETS[preset] };
+  return { preset: raw, seed: CAPTURE_SEED, ...PRESETS[raw] };
 }
 
 const spec = parseCapture(typeof location === 'undefined' ? '' : location.search);

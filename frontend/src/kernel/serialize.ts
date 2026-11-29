@@ -182,6 +182,12 @@ function copyEnvelope(envelope: CommandEnvelope): {
   };
 }
 
+// Why Not clear channels / rngStreams / controllerRng first or run field migrations:
+// - `restoreState` is an internal kernel helper whose sole caller `restoreSimulation`
+//   (simulation.ts) allocates a fresh `Simulation`; in-place restore onto a dirty
+//   instance is unsupported by design.
+// - During the `format: 1` prototype phase (ADR 0022, ADR 0023), saves are pinned
+//   to the current build's schemas rather than carrying dead migration tables.
 export function restoreState(i: SimInternals, raw: Serializable): void {
   const state = raw as unknown as {
     format: number;

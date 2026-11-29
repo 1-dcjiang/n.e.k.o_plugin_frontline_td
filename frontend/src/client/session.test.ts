@@ -26,11 +26,16 @@ describe('resetClientState', () => {
     useBoxStore.getState().setBox({ x0: 0, y0: 0, x1: 9, y1: 9 });
     useUiStore.getState().toggleDebugPanel();
     useUiStore.getState().setGpuPerObject(true);
+    useUiStore.getState().setInfo2d(false);
+    useUiStore.getState().setSceneLayerHidden('terrain', true);
+    useUiStore.getState().setGrassDensity(0.5);
     useUiStore.getState().toggleLogisticsOverlay();
     useUiStore.getState().toggleKeymapHelp();
     useUiStore.getState().toggleMinimap();
     expect(useUiStore.getState().debugPanelOpen).toBe(true);
     expect(useUiStore.getState().gpuPerObject).toBe(true);
+    expect(useUiStore.getState().info2d).toBe(false);
+    expect(useUiStore.getState().hiddenSceneLayers.has('terrain')).toBe(true);
     expect(useUiStore.getState().keymapHelpOpen).toBe(true);
     expect(useUiStore.getState().minimapOpen).toBe(false);
     useCameraStore.getState().setCenter({ x: 40, y: 40 });
@@ -56,6 +61,9 @@ describe('resetClientState', () => {
     const ui = useUiStore.getState();
     expect(ui.debugPanelOpen).toBe(false);
     expect(ui.gpuPerObject).toBe(false);
+    expect(ui.info2d).toBe(true);
+    expect(ui.hiddenSceneLayers.size).toBe(0);
+    expect(ui.grassDensity).toBe(0.5);
     expect(ui.logisticsOverlay).toBe(false);
     expect(ui.keymapHelpOpen).toBe(false);
     expect(ui.minimapOpen).toBe(true);

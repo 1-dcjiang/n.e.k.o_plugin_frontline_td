@@ -4,9 +4,11 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
+import { isCaptureMode } from '../../client/capture-mode';
 import { useUiStore } from '../../client/ui-store';
 import { cameraTransitionState } from '../camera-transition';
 import type { SceneLayerProps } from '../scene';
+import { isSoftwareRenderer } from './software-gl';
 import { VISUAL } from './visual';
 import type { RenderVisual } from './visual';
 
@@ -17,14 +19,14 @@ const SHADOW_MARGIN = 1.15;
 // lint treats hook-derived objects as immutable, so the writes happen inside
 // plain functions whose params are not tracked (same pattern as the fog
 // texture upload in FogOfWar).
-function applyRendererSettings(gl: THREE.WebGLRenderer): () => void {
+function applyRendererSettings(gl: THREE.WebGLRenderer, enableShadowMap: boolean): () => void {
   const prev = {
     shadow: gl.shadowMap.enabled,
     shadowType: gl.shadowMap.type,
     shadowAutoUpdate: gl.shadowMap.autoUpdate,
     onShaderError: gl.debug.onShaderError,
   };
-  gl.shadowMap.enabled = true;
+  gl.shadowMap.enabled = enableShadowMap;
   gl.shadowMap.type = THREE.PCFShadowMap;
   // One-line shader failure marker: the e2e console listener turns any
   // console.error into a test failure, so a broken program can never ship
@@ -197,11 +199,13 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
   const { lighting } = theme;
   // Debug-panel render-cost toggle: drops the sun's shadow pass.
   const shadows = useUiStore((s) => s.renderCost.shadows);
+  const software = useMemo(() => !isCaptureMode() && isSoftwareRenderer(gl.getContext()), [gl]);
+  const effectiveShadows = lighting.shadow && shadows && !software;
   const sunRef = useRef<THREE.DirectionalLight>(null);
 
   useEffect(() => {
-    return applyRendererSettings(gl);
-  }, [gl]);
+    return applyRendererSettings(gl, !software);
+  }, [gl, software]);
 
   // PMREM environment from the procedural sky: MeshStandardMaterials pick
   // up ambient/reflection light from scene.environment.
@@ -228,12 +232,7 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
       theme.background.haze,
       theme.info2d && useUiStore.getState().info2d,
     );
-    syncShadowTransition(
-      gl,
-      sunRef.current,
-      lighting.shadow && shadows,
-      cameraTransitionState.blend,
-    );
+    syncShadowTransition(gl, sunRef.current, effectiveShadows, cameraTransitionState.blend);
   });
   const cx = mapWidth / 2;
   const cz = mapHeight / 2;
@@ -260,7 +259,7 @@ export function SceneLighting({ ctx }: SceneLayerProps) {
         position={sunPos}
         intensity={lighting.sunIntensity}
         color={lighting.sunColor}
-        castShadow={lighting.shadow && shadows}
+        castShadow={effectiveShadows}
         target={target}
         shadow-mapSize={[SHADOW_MAP_SIZE, SHADOW_MAP_SIZE]}
         shadow-bias={-0.0004}
