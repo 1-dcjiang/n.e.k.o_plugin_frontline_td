@@ -45,6 +45,8 @@ export function makePlacementView(
   // non-own, non-neutral faction as hostile (correct for the current
   // two-faction matches — clients with relations inject their own).
   isHostile?: (faction: number) => boolean,
+  // Optional client-queued footprints (e.g. paused placements awaiting tick).
+  extraReservations?: readonly { x: number; y: number; w: number; h: number }[],
 ): PlacementView {
   const hostile = isHostile ?? ((f) => f !== 0 && f !== observer);
   const { width, height } = map.grid;
@@ -60,7 +62,8 @@ export function makePlacementView(
 
   // Own footprints from the channel: blueprints reserve, completed nodes
   // are `connects` anchors.
-  const reservations: { x: number; y: number; w: number; h: number }[] = [];
+  const reservations: { x: number; y: number; w: number; h: number }[] =
+    extraReservations !== undefined ? [...extraReservations] : [];
   const nodes: { x: number; y: number; w: number; h: number; connect: number }[] = [];
   const excluders: { cx: number; cy: number; r: number }[] = [];
   if (channel !== undefined) {

@@ -1,6 +1,6 @@
 // Build-ghost placement evaluation (ADR 0025, ADR 0048): computes the
 // centered footprint cell and placement validity outside useFrame,
-// syncing interactionStore.ghost on snapshot, cursor, and tool changes.
+// syncing interactionStore.ghost on snapshot, cursor, pending, and tool changes.
 import { cursorState, type GroundCursor } from '../../../client/cursor';
 import {
   useInteractionStore,
@@ -17,6 +17,7 @@ import {
   makePlacementView,
   type PlacementRule,
 } from '../rules/index';
+import { usePendingPlacementStore } from './pending-placements';
 
 function sameGhost(a: GhostState | null, b: GhostState | null): boolean {
   if (a === b) {
@@ -35,6 +36,7 @@ export function computeGhostState(
   tool: SecondaryTool,
   snapshot: Snapshot | null,
   ground: Readonly<GroundCursor>,
+  pending: readonly { x: number; y: number; w: number; h: number }[] = [],
 ): GhostState | null {
   if (tool.kind !== 'place' || snapshot === null || !ground.valid) {
     return null;
@@ -44,8 +46,13 @@ export function computeGhostState(
     return null;
   }
   const { x: tx, y: ty } = centeredFootprint(ground.x, ground.y, kind.footprint);
-  const view = makePlacementView(db, map, snapshot, snapshot.observer, (f) =>
-    isHostile(snapshot.observer, f),
+  const view = makePlacementView(
+    db,
+    map,
+    snapshot,
+    snapshot.observer,
+    (f) => isHostile(snapshot.observer, f),
+    pending,
   );
   const rule: PlacementRule = {
     w: kind.footprint.w,
@@ -71,14 +78,19 @@ export function subscribeGhostSync({
   isHostile: (observer: number, faction: number) => boolean;
 }): () => void {
   const sync = (): void => {
+    const latest = client.snapshots().latest;
+    if (latest !== null) {
+      usePendingPlacementStore.getState().pruneExecuted(Number(latest.tick));
+    }
     const interaction = useInteractionStore.getState();
     const next = computeGhostState(
       db,
       map,
       isHostile,
       interaction.tool,
-      client.snapshots().latest,
+      latest,
       cursorState.ground(),
+      usePendingPlacementStore.getState().items,
     );
     if (!sameGhost(interaction.ghost, next)) {
       interaction.setGhost(next);
@@ -88,6 +100,7 @@ export function subscribeGhostSync({
   sync();
   const unsubClient = client.subscribe(sync);
   const unsubGround = cursorState.subscribeGround(sync);
+  const unsubPending = usePendingPlacementStore.subscribe(sync);
   const unsubStore = useInteractionStore.subscribe((s, prev) => {
     if (s.tool !== prev.tool) {
       sync();
@@ -102,6 +115,7 @@ export function subscribeGhostSync({
     active = false;
     unsubClient();
     unsubGround();
+    unsubPending();
     unsubStore();
   };
 }

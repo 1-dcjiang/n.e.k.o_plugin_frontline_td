@@ -57,6 +57,7 @@ const SHARED_HUD_KEYS = [
   'squad.center_hint',
   'dev.title',
   'hud.minimap_toggle',
+  'hud.queued_paused',
   'minimap.aria_label',
 ] as const;
 

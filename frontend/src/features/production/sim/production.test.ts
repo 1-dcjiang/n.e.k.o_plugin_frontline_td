@@ -3,15 +3,18 @@
 // deposit surface; recipes resolve by structure kind index.
 import { describe, expect, it } from 'vitest';
 import { CargoStore } from '../../logistics/sim/index';
+import { LogisticsNetworkChannel, type LogisticsNetwork } from '../../logistics/protocol';
 import { PlaceCommand } from '../../construction/protocol';
 import {
   CYCLE,
   ENERGY,
   F1,
   FACTORY,
+  MAIN_BASE,
   MATERIAL,
   MINER,
   ORE,
+  POWER_PLANT,
   makeWorld,
   run,
   structureInit,
@@ -93,5 +96,33 @@ describe('miner deposit rule', () => {
     w.issue(PlaceCommand.type, { kind: 'frontline_td:miner', x: 10, y: 10, blueprint: false });
     run(w, 2);
     expect(w.rejections(F1)).toContain('needs_deposit');
+  });
+});
+
+describe('main_base ore refining', () => {
+  it('draws warehouse ore via self-attach, refines material, and exports it to stock', () => {
+    const w = makeWorld({
+      rows: FLAT,
+      starts: [{ faction: F1, units: [], structures: [], stock: new Map([[ORE, 15]]) }],
+      entities: [{ parts: structureInit(MAIN_BASE, 10, 10) }],
+    });
+    run(w, CYCLE * 6);
+    const net = w.sim.snapshot(F1).channels[LogisticsNetworkChannel.id] as LogisticsNetwork;
+    expect(net.stock[MATERIAL] ?? 0).toBeGreaterThan(0);
+    expect((net.stock[ORE] ?? 0) + w.storeAmount(0, ORE)).toBeLessThan(15_000);
+  });
+
+  it('gives power_plant (production) priority over main_base (reserve) when ore is scarce', () => {
+    const w = makeWorld({
+      rows: FLAT,
+      starts: [{ faction: F1, units: [], structures: [], stock: new Map([[ORE, 5]]) }],
+      entities: [
+        { parts: structureInit(MAIN_BASE, 10, 10) },
+        { parts: structureInit(POWER_PLANT, 16, 10) },
+      ],
+    });
+    run(w, 1);
+    expect(w.storeAmount(1, ORE)).toBe(5_000);
+    expect(w.storeAmount(0, ORE)).toBe(0);
   });
 });

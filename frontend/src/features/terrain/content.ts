@@ -9,6 +9,10 @@ export const movementClassSchema = s.object({
 });
 export type MovementClassContent = Infer<typeof movementClassSchema>;
 
+// Render-only surface visual classification ignored by simulation.
+const SURFACE_VISUALS = ['meadow', 'ore', 'forest', 'shallow_water', 'deep_water', 'rock'] as const;
+export type SurfaceVisual = (typeof SURFACE_VISUALS)[number];
+
 // A class missing from `costs` is impassable on the surface. `deposit`
 // marks harvestable ground (cargo id); requiresDeposit placement rules
 // look for it under the footprint.
@@ -18,6 +22,8 @@ export const surfaceSchema = s.object({
   speedBp: s.int({ min: 1, max: 20000 }),
   color: s.string({ pattern: /^#[0-9a-f]{6}$/ }),
   deposit: s.optional(s.contentId()),
+  // Render-only hint for terrain shader & scatter props (defaults to 'meadow').
+  visual: s.optional(s.enumOf(SURFACE_VISUALS)),
 });
 export type SurfaceContent = Infer<typeof surfaceSchema>;
 

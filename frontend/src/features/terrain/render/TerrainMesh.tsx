@@ -6,16 +6,25 @@ import { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { visibleGroundHeight } from '../../../client/camera-math';
+import { renderNowMs } from '../../../client/capture-mode';
 import { useCameraStore } from '../../../client/camera-store';
 import { useInteractionStore } from '../../../client/interaction-store';
 import { useUiStore } from '../../../client/ui-store';
+import type { ContentDb } from '../../../content/index';
 import { cameraTransitionState } from '../../../render/camera-transition';
 import { VISUAL } from '../../../render/theme/index';
-import { TERRAIN_HEIGHT_LAYER_ID } from '../protocol';
+import { TERRAIN_HEIGHT_LAYER_ID, TERRAIN_SURFACE_LAYER_ID } from '../protocol';
 import { readLayer } from '../../../core/index';
 import type { SceneLayerProps } from '../../../render/scene';
 import { useGpuResource } from '../../../render/use-gpu-resource';
 import { buildOutskirtsGeometry, buildTerrainGeometry } from './geometry';
+import {
+  buildDepositMask,
+  buildSurfaceRgba,
+  createRedDepositTexture,
+  createRgbaSurfaceTexture,
+  resolveRequiredDepositCargo,
+} from './surface-texture';
 import { createThemedTerrainMaterial, type ThemedTerrainUniforms } from './themed-material';
 
 function updateGridOverlayUniform(uniforms: ThemedTerrainUniforms | null): void {
@@ -54,19 +63,51 @@ function updateInfoUniform(
   }
 }
 
+function updateDepositHighlightUniform(
+  uniforms: ThemedTerrainUniforms | null,
+  depositTex: THREE.DataTexture,
+  cache: { cargo: number | null; tex: THREE.DataTexture | null },
+  surfaces: ArrayLike<number>,
+  width: number,
+  height: number,
+  db: ContentDb,
+): void {
+  if (uniforms === null) {
+    return;
+  }
+  const reqCargo = resolveRequiredDepositCargo(useInteractionStore.getState().tool, db);
+  if (reqCargo === null) {
+    uniforms.depositHighlight.value = 0;
+    return;
+  }
+  if (cache.cargo !== reqCargo || cache.tex !== depositTex) {
+    const mask = buildDepositMask(surfaces, width, height, db, reqCargo);
+    (depositTex.image.data as Uint8Array).set(mask);
+    depositTex.needsUpdate = true;
+    cache.cargo = reqCargo;
+    cache.tex = depositTex;
+  }
+  uniforms.depositHighlight.value = 0.78 + 0.22 * Math.sin((renderNowMs() / 1000) * 3.6);
+}
+
 const NO_RAYCAST: THREE.Object3D['raycast'] = () => {};
 
 export function TerrainMesh({ ctx }: SceneLayerProps) {
-  const { map, fog, cover } = ctx;
+  const { db, map, fog, cover } = ctx;
   const { width, height, ramps } = map.grid;
   const theme = VISUAL;
   const meshRef = useRef<THREE.Mesh>(null);
+  const depositCacheRef = useRef<{ cargo: number | null; tex: THREE.DataTexture | null }>({
+    cargo: null,
+    tex: null,
+  });
   // Same read GameCanvas used to do and pass as a prop: this layer only
   // mounts after the ready gate, so the latest snapshot is populated.
   // Re-render semantics are unchanged (the component still re-renders
   // whenever GameCanvas does).
   const snapshot = ctx.client.snapshots().latest;
   const heights = readLayer(snapshot, TERRAIN_HEIGHT_LAYER_ID);
+  const surfaces = readLayer(snapshot, TERRAIN_SURFACE_LAYER_ID) ?? map.grid.surfaces;
 
   const data = useMemo(() => {
     if (heights === null) {
@@ -107,6 +148,15 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
 
   useGpuResource(outskirtsGeometry);
 
+  const surfaceTex = useMemo(
+    () => createRgbaSurfaceTexture(buildSurfaceRgba(surfaces, width, height, db), width, height),
+    [surfaces, width, height, db],
+  );
+  useGpuResource(surfaceTex);
+
+  const depositTex = useMemo(() => createRedDepositTexture(width, height), [width, height]);
+  useGpuResource(depositTex);
+
   // The same material instance serves the outskirts skirt mesh (in-bounds
   // cells see dOut = 0 so the haze fade is a no-op there).
   const themed = useMemo(() => {
@@ -139,8 +189,10 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
           : undefined,
       fog,
       cover,
+      surfaceMap: surfaceTex,
+      depositMap: depositTex,
     });
-  }, [theme, heights, width, height, fog, cover]);
+  }, [theme, heights, width, height, fog, cover, surfaceTex, depositTex]);
 
   useGpuResource(themed?.material);
 
@@ -148,6 +200,15 @@ export function TerrainMesh({ ctx }: SceneLayerProps) {
     const uniforms = themed?.uniforms ?? null;
     updateGridOverlayUniform(uniforms);
     updateInfoUniform(uniforms, theme.info2d, delta);
+    updateDepositHighlightUniform(
+      uniforms,
+      depositTex,
+      depositCacheRef.current,
+      surfaces,
+      width,
+      height,
+      db,
+    );
   });
 
   if (geometry === null) {

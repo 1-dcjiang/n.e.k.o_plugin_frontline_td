@@ -232,6 +232,9 @@ function allocateOutbound(
       const nodeId = topo.nodes[attach.node]?.id;
       if (nodeId !== undefined && ctx.has(CargoStore, nodeId as EntityId)) {
         for (let i = 0; i < CARGO_SLOTS && need > 0; i++) {
+          if (nodeId === d.id && i === d.slot) {
+            continue;
+          }
           if (sget(store, 'cargo', i, nodeId) !== d.cargo) {
             continue;
           }

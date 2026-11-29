@@ -24,14 +24,20 @@ export interface ThemedTerrainParams {
   fog: FogUniforms;
   // Shared logistics service-coverage uniforms.
   cover: CoverUniforms;
+  // Static RGBA surface classification texture (R=ore, G=water, B=rock, A=forest).
+  surfaceMap?: THREE.DataTexture | undefined;
+  // Dynamic RedFormat deposit mask uploaded when placing requiresDeposit structures.
+  depositMap?: THREE.DataTexture | undefined;
 }
 
 // Shared mutable uniforms (module-scope, mutated per frame by callers):
 // uInfo2D is the tactical-info dim factor; gridOverlayOpacity drives the
-// blue 1x1 + 8x8 cell grid blended after scene fog.
+// blue 1x1 + 8x8 cell grid blended after scene fog; depositHighlight drives
+// the active deposit rim/fill pulse during requiresDeposit placement.
 export interface ThemedTerrainUniforms {
   info2d: { value: number };
   gridOverlayOpacity: { value: number };
+  depositHighlight: { value: number };
 }
 
 export function createThemedTerrainMaterial(
@@ -42,6 +48,7 @@ export function createThemedTerrainMaterial(
   const uniforms: ThemedTerrainUniforms = {
     info2d: { value: 0 },
     gridOverlayOpacity: { value: 0 },
+    depositHighlight: { value: 0 },
   };
   const haze = params.hazeFade;
   const mat = new THREE.MeshStandardMaterial({
@@ -80,6 +87,19 @@ export function createThemedTerrainMaterial(
     shader.uniforms['uMapSize'] = {
       value: new THREE.Vector2(params.mapWidth, params.mapHeight),
     };
+    shader.uniforms['uSurfaceMap'] = { value: params.surfaceMap ?? null };
+    shader.uniforms['uSurfaceOn'] = { value: params.surfaceMap === undefined ? 0 : 1 };
+    shader.uniforms['uDepositMap'] = { value: params.depositMap ?? null };
+    shader.uniforms['uDepositOn'] = { value: params.depositMap === undefined ? 0 : 1 };
+    shader.uniforms['uDepositHighlight'] = uniforms.depositHighlight;
+    shader.uniforms['uOreBedColor'] = { value: new THREE.Color('#3b332b') };
+    shader.uniforms['uOreVeinColor'] = { value: new THREE.Color('#e6a425') };
+    shader.uniforms['uForestColor'] = { value: new THREE.Color('#2c5628') };
+    shader.uniforms['uWaterBankColor'] = { value: new THREE.Color('#6d6850') };
+    shader.uniforms['uShallowWaterColor'] = { value: new THREE.Color('#38839c') };
+    shader.uniforms['uDeepWaterColor'] = { value: new THREE.Color('#194669') };
+    shader.uniforms['uRockColor'] = { value: new THREE.Color('#6c7278') };
+    shader.uniforms['uDepositHighlightColor'] = { value: new THREE.Color(theme.markers.accent) };
     Object.assign(shader.uniforms, params.fog, params.cover);
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -119,6 +139,19 @@ export function createThemedTerrainMaterial(
         uniform vec2 uHazeRange;
         uniform vec2 uHRange;
         uniform vec2 uMapSize;
+        uniform sampler2D uSurfaceMap;
+        uniform float uSurfaceOn;
+        uniform sampler2D uDepositMap;
+        uniform float uDepositOn;
+        uniform float uDepositHighlight;
+        uniform vec3 uOreBedColor;
+        uniform vec3 uOreVeinColor;
+        uniform vec3 uForestColor;
+        uniform vec3 uWaterBankColor;
+        uniform vec3 uShallowWaterColor;
+        uniform vec3 uDeepWaterColor;
+        uniform vec3 uRockColor;
+        uniform vec3 uDepositHighlightColor;
         varying vec3 vTerWorld;
         varying vec3 vTerNormal;
         varying float vFtdFogDist;
@@ -136,6 +169,14 @@ export function createThemedTerrainMaterial(
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
+        float ftdWaterW = 0.0;
+        float ftdDeepT = 0.0;
+        float ftdForestW = 0.0;
+        float ftdRockW = 0.0;
+        float ftdOreW = 0.0;
+        float ftdOreVein = 0.0;
+        float ftdOreRaw = 0.0;
+        float ftdInBoundsSoft = 0.0;
         {
           vec2 terP = vTerWorld.xz;
           float hNorm = clamp((vTerWorld.y - uHRange.x) / (uHRange.y - uHRange.x), 0.0, 1.0);
@@ -149,7 +190,41 @@ export function createThemedTerrainMaterial(
             + ftdValueNoise(terP / 4.2 + 71.9) * 0.1;
           diffuseColor.rgb *= 1.0 + (macro - 0.5) * 0.16;
           diffuseColor.rgb = mix(diffuseColor.rgb, mix(uRampLow, uRampHigh, macro), 0.16);
-          if (uDirtOn > 0.5) {
+          float ftdAnySurface = 0.0;
+          if (uSurfaceOn > 0.5) {
+            vec4 surf = texture2D(uSurfaceMap, terP / uMapSize);
+            float dOutSurf = terEdgeDist(terP, uMapSize);
+            ftdInBoundsSoft = 1.0 - smoothstep(0.0, 0.55, dOutSurf);
+            float waterBounds = 1.0 - smoothstep(0.0, 2.2, dOutSurf);
+            float surfJitter = (ftdValueNoise(terP * 1.35 + 23.1) - 0.5) * 0.22;
+            ftdForestW = smoothstep(0.18, 0.72, surf.a + surfJitter) * ftdInBoundsSoft;
+            float waterRaw = surf.g * waterBounds;
+            float bankWet = smoothstep(0.08, 0.30, waterRaw + surfJitter * 0.5);
+            ftdWaterW = smoothstep(0.24, 0.46, waterRaw + surfJitter * 0.45);
+            ftdDeepT = smoothstep(0.58, 0.86, waterRaw);
+            ftdRockW = smoothstep(0.20, 0.66, surf.b + surfJitter) * ftdInBoundsSoft;
+            ftdOreRaw = surf.r * ftdInBoundsSoft;
+            ftdOreW = smoothstep(0.16, 0.58, surf.r + surfJitter * 0.75) * ftdInBoundsSoft;
+            ftdAnySurface = max(max(ftdWaterW, ftdOreW), max(ftdForestW, ftdRockW));
+            if (uDirtOn > 0.5) {
+              float dirtM = smoothstep(0.56, 0.72, ftdValueNoise(terP / 11.0 + 91.3))
+                * (0.75 + ftdValueNoise(terP / 3.0 + 17.7) * 0.5)
+                * (1.0 - ftdAnySurface);
+              diffuseColor.rgb = mix(diffuseColor.rgb, uDirtColor, dirtM * 0.65);
+            }
+            vec3 forestCol = uForestColor * (0.86 + 0.24 * ftdValueNoise(terP * 0.85 + 5.7));
+            diffuseColor.rgb = mix(diffuseColor.rgb, forestCol, ftdForestW);
+            diffuseColor.rgb = mix(diffuseColor.rgb, uWaterBankColor, bankWet * (1.0 - ftdWaterW) * 0.55);
+            vec3 shallowCol = uShallowWaterColor * (0.88 + 0.24 * ftdValueNoise(terP * 3.6 + 7.1));
+            vec3 deepCol = uDeepWaterColor * (0.92 + 0.16 * ftdValueNoise(terP * 1.4 + 31.4));
+            diffuseColor.rgb = mix(diffuseColor.rgb, mix(shallowCol, deepCol, ftdDeepT), ftdWaterW);
+            vec3 rockCol = uRockColor * (0.80 + 0.36 * ftdValueNoise(terP * 2.8 + 41.0));
+            diffuseColor.rgb = mix(diffuseColor.rgb, rockCol, ftdRockW);
+            float oreRidge = 1.0 - abs(ftdValueNoise(terP * 2.7 + 11.3) * 2.0 - 1.0);
+            ftdOreVein = smoothstep(0.52, 0.86, oreRidge) * smoothstep(0.28, 0.68, surf.r);
+            vec3 oreCol = mix(uOreBedColor, uOreVeinColor, ftdOreVein * 0.88);
+            diffuseColor.rgb = mix(diffuseColor.rgb, oreCol, ftdOreW);
+          } else if (uDirtOn > 0.5) {
             // Dirt/gravel patches: a second low-frequency field picks out
             // worn ground around ~10-cell blobs.
             float dirtM = smoothstep(0.56, 0.72, ftdValueNoise(terP / 11.0 + 91.3))
@@ -175,16 +250,40 @@ export function createThemedTerrainMaterial(
         }`,
       )
       .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        roughnessFactor = mix(roughnessFactor, mix(0.26, 0.14, ftdDeepT), ftdWaterW * (1.0 - uInfo2D));
+        roughnessFactor = mix(roughnessFactor, 0.38, ftdOreW * ftdOreVein * (1.0 - uInfo2D));`,
+      )
+      .replace(
         '#include <opaque_fragment>',
         `#include <opaque_fragment>
         {
           // Tactical info view (弱化显示): sink the ground into a dark
-          // slate grey-green so markers read as the bright layer on top.
-          // Applied post-lighting so sun warmth, fill light and grading
-          // cannot lift the map back toward pale olive.
+          // slate grey-green while preserving water/ore/rock/forest chart semantics.
           float grey = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));
-          gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(grey) * uInfo2DTint, uInfo2D);
+          vec3 tacCol = vec3(grey) * uInfo2DTint;
+          tacCol = mix(tacCol, tacCol * vec3(0.76, 0.92, 0.78), ftdForestW);
+          tacCol = mix(tacCol, mix(vec3(0.08, 0.19, 0.26), vec3(0.04, 0.10, 0.17), ftdDeepT), ftdWaterW);
+          tacCol = mix(tacCol, vec3(grey * 0.30 + 0.035), ftdRockW);
+          vec3 tacOre = mix(vec3(0.20, 0.16, 0.09), vec3(0.50, 0.36, 0.10), ftdOreVein);
+          float tacOreRim = (1.0 - smoothstep(0.02, 0.14, abs(ftdOreRaw - 0.45))) * ftdInBoundsSoft;
+          tacOre = mix(tacOre, vec3(0.68, 0.50, 0.14), tacOreRim * 0.75);
+          tacCol = mix(tacCol, tacOre, ftdOreW);
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, tacCol, uInfo2D);
           gl_FragColor.rgb = ftdCoverApply(gl_FragColor.rgb, vTerWorld.xz);
+          if (uDepositOn > 0.5 && uDepositHighlight > 0.001) {
+            float dep = texture2D(uDepositMap, vTerWorld.xz / uMapSize).r;
+            float depW = max(fwidth(dep) * 1.5, 0.035);
+            float depIn = step(0.0, vTerWorld.x) * step(vTerWorld.x, uMapSize.x)
+              * step(0.0, vTerWorld.z) * step(vTerWorld.z, uMapSize.y);
+            float fogG = texture2D(uFtdFogMap, vTerWorld.xz / uFtdFogMapSize).g;
+            float exploredMask = 1.0 - smoothstep(0.60, 0.78, fogG);
+            float depRim = 1.0 - smoothstep(0.01, 0.045 + depW, abs(dep - 0.5));
+            float depFill = step(0.5, dep) * 0.15;
+            float depAlpha = max(depFill, depRim * 0.88) * depIn * exploredMask * uDepositHighlight;
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, uDepositHighlightColor, depAlpha);
+          }
         }`,
       )
       .replace(
@@ -209,6 +308,6 @@ export function createThemedTerrainMaterial(
         gl_FragColor.rgb = ftdFogApply(gl_FragColor.rgb, vTerWorld.xz, vFtdFogDist);`,
       );
   };
-  mat.customProgramCacheKey = () => 'themed-terrain-fog-cover-v2';
+  mat.customProgramCacheKey = () => 'themed-terrain-fog-cover-surface-v3';
   return { material: mat, uniforms };
 }

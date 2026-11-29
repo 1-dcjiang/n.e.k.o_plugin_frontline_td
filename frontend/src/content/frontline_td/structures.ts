@@ -23,6 +23,19 @@ export const structures = [
         export: true,
         ratePerSecond: 2,
       },
+      // Reserve priority so power_plant ('production') gets first claim on
+      // scarce ore; surplus warehouse ore refines into material.
+      {
+        cargo: contentId('frontline_td:ore'),
+        capacity: 10,
+        class: 'reserve',
+      },
+      {
+        cargo: contentId('frontline_td:material'),
+        capacity: 20,
+        class: 'production',
+        export: true,
+      },
     ],
     // Refines ore into material while it sits in the warehouse.
     producer: {

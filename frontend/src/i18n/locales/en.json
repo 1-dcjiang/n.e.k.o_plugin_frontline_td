@@ -84,7 +84,8 @@
     "selected": "{{count}} selected",
     "hints": "F1-F3 modes | Tab camera | WASD pan | Q/E rotate | N north | Space pause | K keys",
     "help_button_hint": "Keybindings (K)",
-    "threat": "Enemy gathering · ~{{count}} · attacks in {{time}}",
+    "threat": "Enemy gathering · ~{{count}} units · attacks in {{time}}",
+    "queued_paused": "Queued for construction (paused — takes effect on resume)",
     "fullscreen": "Fullscreen",
     "fullscreen_unsupported": "Fullscreen is only available inside the NEKO panel",
     "display": {

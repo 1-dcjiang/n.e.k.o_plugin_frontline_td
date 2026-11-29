@@ -24,12 +24,14 @@ import { STATE_OPERATIONAL, StructuresChannel } from '../protocol';
 import { createSilhouetteGeometries, type SilhouetteGeometries } from './structure-geometries';
 import { structureKindHeight } from './structure-gpu';
 import { renderNowMs } from '../../../client/capture-mode';
-import { readChannel } from '../../../core/index';
+import { readChannel, type Snapshot } from '../../../core/index';
+import { usePendingPlacementStore } from '../ui/pending-placements';
 
 const ATTACH_MATERIAL = 'material';
 
 const CIRCLE_SEGMENTS = 64;
 const MAX_LINK_SEGS = 64;
+const MAX_PENDING_GHOSTS = 16;
 
 interface GhostFrameTargets {
   box: THREE.Mesh;
@@ -162,10 +164,61 @@ function updateGhostFrame(t: GhostFrameTargets): void {
   }
 }
 
+function updatePendingGhosts(
+  meshes: readonly (THREE.Mesh | null)[],
+  pendingHoloMat: HoloMaterial,
+  snapshot: Snapshot | null,
+  db: ContentDb,
+  geos: SilhouetteGeometries,
+  heights: ArrayLike<number>,
+  mapWidth: number,
+  mapHeight: number,
+  timeSec: number,
+): void {
+  pendingHoloMat.uniforms.uTime.value = timeSec;
+  pendingHoloMat.uniforms.uBad.value = 0;
+  if (snapshot === null) {
+    for (const m of meshes) {
+      if (m !== null) {
+        m.visible = false;
+      }
+    }
+    return;
+  }
+  const store = usePendingPlacementStore.getState();
+  store.pruneExecuted(Number(snapshot.tick));
+  const items = usePendingPlacementStore.getState().items;
+  for (let i = 0; i < meshes.length; i++) {
+    const mesh = meshes[i];
+    if (mesh === null || mesh === undefined) {
+      continue;
+    }
+    const item = items[i];
+    if (item === undefined) {
+      mesh.visible = false;
+      continue;
+    }
+    const kind = db.structures.byId(item.kindId);
+    if (kind === undefined) {
+      mesh.visible = false;
+      continue;
+    }
+    const cx = item.x + item.w / 2;
+    const cy = item.y + item.h / 2;
+    const groundY = terrainY(heights, mapWidth, mapHeight, cx, cy);
+    const height = structureKindHeight(db, kind.index);
+    bindGeometry(mesh, geos[kind.visual.silhouette]);
+    mesh.position.set(cx, groundY, cy);
+    mesh.scale.set(item.w * 0.92, height, item.h * 0.92);
+    mesh.visible = true;
+  }
+}
+
 export function GhostPreview({ ctx }: SceneLayerProps) {
   const { client, db, map, heights } = ctx;
   const theme = VISUAL;
   const boxRef = useRef<THREE.Mesh>(null);
+  const pendingRefs = useRef<(THREE.Mesh | null)[]>([]);
   const connectRingRef = useRef<THREE.Mesh>(null);
   const serviceRingRef = useRef<THREE.Mesh>(null);
   const serviceDiscRef = useRef<THREE.Mesh>(null);
@@ -177,6 +230,12 @@ export function GhostPreview({ ctx }: SceneLayerProps) {
     [theme],
   );
   useGpuResource(holoMat);
+
+  const pendingHoloMat = useMemo(
+    () => createHoloMaterial(theme.markers.service, theme.markers.invalid),
+    [theme],
+  );
+  useGpuResource(pendingHoloMat);
 
   const dashConnectMat = useMemo(() => createDashRingMaterial(theme.markers.accent), [theme]);
   useGpuResource(dashConnectMat);
@@ -234,6 +293,17 @@ export function GhostPreview({ ctx }: SceneLayerProps) {
       accentColor: theme.markers.accent,
       invalidColor: theme.markers.invalid,
     });
+    updatePendingGhosts(
+      pendingRefs.current,
+      pendingHoloMat,
+      client.snapshots().latest,
+      db,
+      geos,
+      heights,
+      map.grid.width,
+      map.grid.height,
+      renderNowMs() / 1000,
+    );
   });
 
   return (
@@ -241,6 +311,19 @@ export function GhostPreview({ ctx }: SceneLayerProps) {
       <mesh ref={boxRef} geometry={geos.block} visible={false} frustumCulled={false}>
         <primitive object={holoMat} attach={ATTACH_MATERIAL} />
       </mesh>
+      {Array.from({ length: MAX_PENDING_GHOSTS }, (_, i) => (
+        <mesh
+          key={`pending-${i}`}
+          ref={(el) => {
+            pendingRefs.current[i] = el;
+          }}
+          geometry={geos.block}
+          visible={false}
+          frustumCulled={false}
+        >
+          <primitive object={pendingHoloMat} attach={ATTACH_MATERIAL} />
+        </mesh>
+      ))}
       <mesh
         ref={connectRingRef}
         visible={false}

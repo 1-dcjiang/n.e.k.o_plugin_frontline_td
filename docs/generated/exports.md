@@ -464,6 +464,7 @@
 | `movementClassSchema` | const |  |
 | `SurfaceContent` | type |  |
 | `surfaceSchema` | const | A class missing from `costs` is impassable on the surface. |
+| `SurfaceVisual` | type |  |
 | `TerrainGrid` | interface |  |
 
 ## src/features/terrain/protocol.ts

@@ -39,6 +39,8 @@ export const ORE = DB.cargos.byId('frontline_td:ore')?.index ?? -1;
 
 export const MINER = must(DB.structures.byId('frontline_td:miner'), 'miner');
 export const FACTORY = must(DB.structures.byId('frontline_td:ammo_factory'), 'ammo_factory');
+export const MAIN_BASE = must(DB.structures.byId('frontline_td:main_base'), 'main_base');
+export const POWER_PLANT = must(DB.structures.byId('frontline_td:power_plant'), 'power_plant');
 
 const SURFACES: ResolvedSurface[] = [
   { id: contentId('a:g'), index: 0, costs: [10], speedBp: 10000, color: '#000000' },

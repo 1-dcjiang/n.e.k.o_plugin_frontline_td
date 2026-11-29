@@ -11,11 +11,12 @@
   `setBlocked` 仅在实际变化格回调、`onBlockedChange` 供 pathing 与
   logistics 失效重算）。
 - `protocol.ts`：三层网格层 ID 常量（height/surface/blocked）。
-- `content.ts`：surface/movementClass/map schema 与 `decodeMap`。
+- `content.ts`：surface（含仅渲染提示 `SurfaceVisual`）/movementClass/map schema 与 `decodeMap`。
 - `rules/index.ts`：`heightStepPassable`、`spiralOffsets`、净空分档规则
   （`CLEARANCE_*`、`clearanceTierForRadius`、anchor 工具；纯规则，客户端共享）。
 - `render/index.ts`：`terrainSceneLayers`（ADR 0062 场景层注册：`TerrainMesh`
-  含 `buildOutskirtsGeometry` 界外裙边与 `ScatterLayer`）、
+  含 `buildOutskirtsGeometry` 界外裙边、静态地表/动态矿床 `DataTexture` 着色器合成
+  与 `ScatterLayer` 按地表视觉类型生成矿晶/岩石/灌木/草簇）、
   `readTerrainHeights`（GameCanvas 经 `app/` 注入的高度读取）。
 - `ui/`：`terrainInspectorSubjects`（ADR 0062 检视器主题：`cell`/
   `cell_unexplored` 地形格检视）、`terrainMinimapRasters`（ADR 0062 小地图

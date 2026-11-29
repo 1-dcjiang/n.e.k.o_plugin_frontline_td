@@ -84,7 +84,8 @@
     "selected": "已选中 {{count}} 个",
     "hints": "F1-F3 模式 | Tab 视角 | WASD 平移 | Q/E 旋转 | N 归北 | Space 暂停 | K 快捷键",
     "help_button_hint": "快捷键说明 (K)",
-    "threat": "敌军集结中 · 约 {{count}} · {{time}} 后进攻",
+    "threat": "敌军集结中 · 约 {{count}} 单位 · {{time}} 后进攻",
+    "queued_paused": "已加入建造队列（暂停中，恢复后生效）",
     "fullscreen": "全屏",
     "fullscreen_unsupported": "仅在 NEKO 面板内可用",
     "display": {

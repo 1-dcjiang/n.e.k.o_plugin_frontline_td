@@ -9,7 +9,7 @@ import { s } from '../core/index';
 import type { AnySchema, Infer } from '../core/index';
 import { cargoSchema, logisticsConfigSchema } from '../features/logistics/content';
 import { decodeMap } from '../features/terrain/content';
-import type { MapContent, TerrainGrid } from '../features/terrain/content';
+import type { MapContent, SurfaceVisual, TerrainGrid } from '../features/terrain/content';
 import { mapSchema, movementClassSchema, surfaceSchema } from '../features/terrain/content';
 import { unitSchema } from '../features/units/content';
 import { DEFAULT_UNIT_VISION_CELLS } from '../features/vision/content';
@@ -41,6 +41,8 @@ export interface ResolvedSurface {
   costs: readonly number[];
   speedBp: number;
   color: string;
+  // Render-only hint; optional in type so unit test surface fixtures stay minimal.
+  visual?: SurfaceVisual;
   // Deposit cargo index on harvestable ground.
   deposit?: number;
 }
@@ -238,6 +240,7 @@ export function loadContent(source: ContentSource = BASE_PACK_CONTENT): ContentD
       costs,
       speedBp: entry.speedBp,
       color: entry.color,
+      visual: entry.visual ?? 'meadow',
       ...(deposit !== undefined ? { deposit } : {}),
     };
   });

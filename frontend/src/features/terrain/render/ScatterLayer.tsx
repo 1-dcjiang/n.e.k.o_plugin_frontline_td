@@ -22,10 +22,8 @@ import { renderNowMs } from '../../../client/capture-mode';
 import {
   applyScatter,
   computeProps,
-  createGrassGeometry,
   createGrassMaterial,
   createPropMaterials,
-  createRockGeometry,
   createScatterTransitionUniforms,
   propPalette,
   SCATTER_MESH_PREFIX,
@@ -33,6 +31,12 @@ import {
   type PropKind,
   type ScatterTransitionUniforms,
 } from './scatter-assets';
+import {
+  createGrassGeometry,
+  createOreClusterGeometry,
+  createRockGeometry,
+  createShrubGeometry,
+} from './scatter-geometries';
 import { readChannel, readLayer } from '../../../core/index';
 
 const ATTACH_MATERIAL = 'material';
@@ -104,6 +108,8 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
   const scatterTransition = useMemo(() => createScatterTransitionUniforms(), []);
   const grassGeo = useMemo(() => createGrassGeometry(), []);
   const stoneGeo = useMemo(() => createRockGeometry(0.13, 53), []);
+  const oreGeo = useMemo(() => createOreClusterGeometry(), []);
+  const shrubGeo = useMemo(() => createShrubGeometry(), []);
   const grassMat = useMemo(
     () => createGrassMaterial(palette.grass, fog, scatterTransition),
     [palette.grass, fog, scatterTransition],
@@ -120,6 +126,8 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
   useGpuResource(propMats);
   useGpuResource(grassGeo);
   useGpuResource(stoneGeo);
+  useGpuResource(oreGeo);
+  useGpuResource(shrubGeo);
 
   const grid = map.grid;
 
@@ -271,6 +279,24 @@ export function ScatterLayer({ ctx }: SceneLayerProps) {
           >
             <octahedronGeometry args={[0.07, 0]} />
           </instancedMesh>
+          <instancedMesh
+            name={`${SCATTER_MESH_PREFIX}ore`}
+            raycast={NO_RAYCAST}
+            args={[undefined, undefined, cap('ore')]}
+            frustumCulled={false}
+            receiveShadow
+            geometry={oreGeo}
+            material={propMats.ore}
+          />
+          <instancedMesh
+            name={`${SCATTER_MESH_PREFIX}shrub`}
+            raycast={NO_RAYCAST}
+            args={[undefined, undefined, cap('shrub')]}
+            frustumCulled={false}
+            receiveShadow
+            geometry={shrubGeo}
+            material={propMats.shrub}
+          />
         </>
       }
     </group>
